@@ -4,6 +4,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.os.Build
+import android.provider.MediaStore
+import java.io.File
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputType
@@ -43,6 +50,15 @@ class AddActivity : Activity() {
     private lateinit var groupBox: LinearLayout
     private lateinit var kindBox: LinearLayout
     private lateinit var whenBox: LinearLayout
+    private lateinit var attBox: LinearLayout
+    // attachments as they stand on this sheet: "kind|file". added: files made here and not saved yet. gone: saved ones that the person took off.
+    private var atts = ArrayList<String>()
+    private var added = ArrayList<String>()
+    private var gone = ArrayList<String>()
+    private var saved = false
+    private var recorder: MediaRecorder? = null
+
+    private companion object { const val REQ_CAM = 21; const val REQ_PICK = 22; const val REQ_MIC = 23; const val CAM_TMP = "camera_tmp.jpg" }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -61,6 +77,9 @@ class AddActivity : Activity() {
         group = b?.getLong("group") ?: e?.group ?: book.otherGroup
         company = b?.getBoolean("company") ?: e?.company ?: intent.getBooleanExtra("company", false)
         ts = b?.getLong("ts") ?: e?.ts ?: System.currentTimeMillis()
+        atts = b?.getStringArrayList("atts") ?: ArrayList(if (e != null) db.atts(e.id).map { it.kind.toString() + "|" + it.file } else emptyList())
+        added = b?.getStringArrayList("added") ?: ArrayList()
+        gone = b?.getStringArrayList("gone") ?: ArrayList()
         build()
         if (b == null && e != null) {
             amount.setText(e.amount.toString()); note.setText(e.note)
@@ -76,6 +95,14 @@ class AddActivity : Activity() {
         super.onSaveInstanceState(out)
         out.putInt("type", type); out.putLong("acc", acc); out.putLong("toAcc", toAcc); out.putLong("party", party)
         out.putLong("group", group); out.putBoolean("company", company); out.putLong("ts", ts)
+        out.putStringArrayList("atts", atts); out.putStringArrayList("added", added); out.putStringArrayList("gone", gone)
+    }
+
+    /** Leaving without saving: the photos and recordings made on this sheet go with it. */
+    override fun onDestroy() {
+        try { recorder?.release() } catch (e: Exception) { }
+        if (isFinishing && !saved) for (f in added) Media.delete(this, f)
+        super.onDestroy()
     }
 
     private fun field(hintText: String, sp: Float, bold: Boolean): EditText = EditText(this).apply {
@@ -118,6 +145,7 @@ class AddActivity : Activity() {
         kindBox = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         col.addView(kindBox, lp(MATCH, WRAP, t = dp(12)))
         whenBox = row(); col.addView(whenBox, lp(MATCH, WRAP, t = dp(12)))
+        attBox = column(); col.addView(attBox, lp(MATCH, WRAP))
 
         val buttons = row()
         if (editing != null) buttons.addView(pill(L("Delete", "حذف"), 0, pal.danger, 15f, pal.danger).apply { setOnClickListener { askDelete() } }, lp(WRAP, WRAP, r = dp(10)))
@@ -195,6 +223,117 @@ class AddActivity : Activity() {
         }
         whenBox.addView(pill("📅  $day", pal.bg, pal.ink, 14f).apply { setOnClickListener { pickDate() } }, lp(WRAP, WRAP, r = dp(8)))
         whenBox.addView(pill("🕒  " + T.time(ts), pal.bg, pal.ink, 14f).apply { setOnClickListener { pickTime() } }, lp(WRAP, WRAP))
+        drawAtts()
+    }
+
+    // ---------- attachments: an invoice photo, a picture from the gallery, a voice note ----------
+
+    private fun drawAtts() {
+        attBox.removeAllViews()
+        attBox.addView(label(L("Attachments", "المرفقات"), 12.5f, pal.soft, true), lp(WRAP, WRAP, t = dp(14), b = dp(6)))
+        val tools = row()
+        fun tool(text: String, click: () -> Unit) = tools.addView(pill(text, pal.accentSoft, pal.accent, 13.5f).apply { setPadding(dp(12), dp(9), dp(12), dp(9)); setOnClickListener { click() } }, lp(0, WRAP, 1f, r = dp(6)))
+        tool("📷 " + L("Camera", "الكاميرا")) { camera() }
+        tool("🖼 " + L("Picture", "صورة")) { pickImages() }
+        tool("🎙 " + L("Voice", "صوت")) { record() }
+        attBox.addView(tools, lp(MATCH, WRAP))
+        var photos = 0; var voices = 0
+        for (entry in atts) {
+            val kind = entry.substringBefore('|').toInt(); val file = entry.substringAfter('|')
+            val r = row().apply { setPadding(0, dp(8), 0, 0) }
+            r.addView(pill(Media.label(kind, if (kind == Media.AUDIO) ++voices else ++photos), pal.bg, pal.ink, 14f).apply {
+                setPadding(dp(14), dp(10), dp(14), dp(10)); textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                setOnClickListener { show(file) }
+            }, lp(0, WRAP, 1f))
+            r.addView(pill("✕", 0, pal.danger, 14f, pal.danger).apply {
+                setPadding(dp(14), dp(10), dp(14), dp(10)); contentDescription = L("Remove", "إزالة")
+                setOnClickListener {
+                    atts.remove(entry)
+                    if (added.remove(file)) Media.delete(this@AddActivity, file) else gone.add(file)
+                    drawAtts()
+                }
+            }, lp(WRAP, WRAP, l = dp(8)))
+            attBox.addView(r)
+        }
+    }
+
+    /** Opens a photo in the gallery app, or plays a voice note in the player, for this one look. */
+    private fun show(file: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(FilesProvider.uri("att", file), FilesProvider.mime(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: Exception) { warn(L("No app on this phone can open it", "لا يوجد تطبيق على الهاتف لفتحه")) }
+    }
+
+    private fun camera() {
+        try {
+            val tmp = File(Db.attDir(this), CAM_TMP); tmp.delete(); tmp.createNewFile()
+            val uri = FilesProvider.uri("att", CAM_TMP)
+            val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            i.clipData = ClipData.newRawUri("photo", uri)
+            startActivityForResult(i, REQ_CAM)
+        } catch (e: Exception) { warn(L("The camera could not be opened", "تعذّر فتح الكاميرا")) }
+    }
+
+    private fun pickImages() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), REQ_PICK)
+        } catch (e: Exception) { warn(L("No gallery app on this phone", "لا يوجد تطبيق معرض على الهاتف")) }
+    }
+
+    private fun attach(kind: Int, file: String?) {
+        if (file == null) { warn(L("That picture could not be read", "تعذّرت قراءة الصورة")); return }
+        atts.add("$kind|$file"); added.add(file)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_CAM -> { val tmp = File(Db.attDir(this), CAM_TMP); attach(Media.IMAGE, Media.importImage(this, tmp)); tmp.delete() }
+            REQ_PICK -> {
+                val clip = data?.clipData
+                if (clip != null) for (i in 0 until Math.min(clip.itemCount, 10)) attach(Media.IMAGE, Media.importImage(this, clip.getItemAt(i).uri))
+                else data?.data?.let { attach(Media.IMAGE, Media.importImage(this, it)) }
+            }
+        }
+        drawAtts()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) { if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) record() else warn(L("Without the microphone, no voice note", "لا يمكن التسجيل الصوتي دون إذن الميكروفون")) }
+    }
+
+    /** Records until Stop is pressed. The note is a small .m4a file. */
+    private fun record() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQ_MIC); return }
+        val name = Media.newName("m4a")
+        val file = File(Db.attDir(this), name)
+        try {
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(48000); r.setAudioSamplingRate(22050)
+            r.setOutputFile(file.absolutePath)
+            r.prepare(); r.start()
+            recorder = r
+        } catch (e: Exception) {
+            try { recorder?.release() } catch (x: Exception) { }
+            recorder = null; file.delete()
+            warn(L("Recording could not start", "تعذّر بدء التسجيل")); return
+        }
+        fun end(keep: Boolean) {
+            val ok = try { recorder?.stop(); true } catch (e: Exception) { false }
+            try { recorder?.release() } catch (e: Exception) { }
+            recorder = null
+            if (keep && ok && file.length() > 0) { attach(Media.AUDIO, name); drawAtts() } else file.delete()
+        }
+        AlertDialog.Builder(this).setTitle("🎙 " + L("Recording…", "جارٍ التسجيل…")).setMessage(L("Speak now, then press Stop.", "تحدَّث الآن ثم اضغط «إيقاف»."))
+            .setCancelable(false)
+            .setPositiveButton(L("Stop and keep", "إيقاف وحفظ")) { _, _ -> end(true) }
+            .setNegativeButton(L("Discard", "تجاهل")) { _, _ -> end(false) }.show()
     }
 
     private fun newParty() {
@@ -243,7 +382,7 @@ class AddActivity : Activity() {
         val e = editing ?: return
         AlertDialog.Builder(this).setTitle(L("Delete this movement?", "حذف هذه الحركة؟"))
             .setMessage(book.title(e) + " · " + money(e.amount) + " " + CUR)
-            .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.deleteTx(e.id); Widget.refresh(this); finish() }
+            .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.deleteTx(e.id); for (f in added) Media.delete(this, f); saved = true; Widget.refresh(this); finish() }
             .setNegativeButton(L("Cancel", "إلغاء"), null).show()
     }
 
@@ -278,7 +417,11 @@ class AddActivity : Activity() {
         val t = Tx(old?.id ?: 0L, ts, old?.created ?: now, type, a, f, acc, if (type == TRF) toAcc else 0L, if (type == TRF) 0L else party, if (type == EXP) group else 0L, text,
             isCompany, keep?.reimbursed ?: false, keep?.reimbTs ?: 0L, keep?.reimbTx ?: 0L)
         val before = Summary(db.book(), now).month
-        if (old == null) db.insertTx(t) else db.updateTx(t)
+        val id = if (old == null) db.insertTx(t) else { db.updateTx(t); old.id }
+        // attachments follow the movement: the new ones are filed, the removed ones deleted
+        saved = true
+        if (old != null) for (a in db.atts(old.id)) if (a.file in gone) db.deleteAtt(a)
+        for (entry in atts) { val file = entry.substringAfter('|'); if (file in added) db.addAtt(id, entry.substringBefore('|').toInt(), file) }
         Prefs.setLastAcc(this, acc)
         val after = Summary(db.book(), now).month
         val budget = Prefs.budget(this)

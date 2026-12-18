@@ -3,6 +3,7 @@ package ci.aidibi.masarif
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
+import android.content.ClipData
 import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -54,8 +55,9 @@ class MainActivity : Activity() {
     private var fText = ""
     private var txBox: LinearLayout? = null
     private var pendingRestore: String? = null
+    private var viewMember = 0L        // on the Movements screen: 0 my own, else the family member whose movements show
 
-    private companion object { const val REQ_XLSX = 11; const val REQ_BACKUP = 12; const val REQ_RESTORE = 13; const val HIDDEN = "••••" }
+    private companion object { const val REQ_XLSX = 11; const val REQ_BACKUP = 12; const val REQ_RESTORE = 13; const val REQ_ZIP = 14; const val HIDDEN = "••••" }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -67,6 +69,86 @@ class MainActivity : Activity() {
         statsYm = b?.getInt("ym") ?: T.ym(System.currentTimeMillis())
         fYm = statsYm
         build()
+        if (b == null) handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) { super.onNewIntent(intent); handleIntent(intent) }
+
+    // ---------- family: a file that a son or daughter sent opens here ----------
+
+    private fun handleIntent(i: Intent?) {
+        if (i == null || i.action != Intent.ACTION_VIEW) return
+        val uri = i.data ?: return
+        setIntent(Intent(this, MainActivity::class.java))   // so a rotation does not open the file again
+        val inc = Share.open(this, uri)
+        if (inc == null) { toast(L("This is not a Masarif family file", "هذا ليس ملف مشاركة من Masarif")); return }
+        if (inc.uid == Prefs.uid(this)) { toast(L("This file was made on this phone: send it to the parent.", "هذا الملف صادر من هذا الهاتف: أرسِله إلى الوالد.")); return }
+        book = db.book()
+        fun run(party: Long) {
+            try {
+                val r = Share.file(this, db, inc, party)
+                viewMember = r.member; clearFilter(); fPeriod = 5; tab = 1
+                reload()
+                AlertDialog.Builder(this).setTitle(inc.name)
+                    .setMessage(r.added.toString() + L(" new movements", " حركة جديدة") + "\n" + r.updated + L(" corrected", " حركة معدَّلة") + "\n" + r.removed + L(" removed by the sender", " حركة حذفها المرسِل") + "\n" + r.files + L(" photos and voice notes", " صورة وتسجيل صوتي"))
+                    .setPositiveButton(L("OK", "حسنًا"), null).show()
+            } catch (e: Exception) { toast(L("The file could not be read: ", "تعذّرت قراءة الملف: ") + (e.message ?: "")) }
+        }
+        val known = book.members.firstOrNull { it.uid == inc.uid }
+        if (known != null) { run(known.party); return }
+        // First file from this person: who are they among my parties? What I give them then shows beside what they spent.
+        val ps = book.parties.filter { it.dir != 2 }
+        AlertDialog.Builder(this).setTitle(L("A file from ", "ملف من ") + inc.name + " · " + inc.count + L(" movements", " حركة"))
+            .setItems((listOf(L("New party named ", "جهة جديدة باسم ") + inc.name) + ps.map { L("It is: ", "هو: ") + it.name }).toTypedArray()) { _, which ->
+                if (which == 0) run(db.saveParty(0L, inc.name.take(40), book.groups.firstOrNull { it.key == "family" }?.id ?: book.otherGroup, 1)) else run(ps[which - 1].id)
+            }
+            .setNegativeButton(L("Cancel", "إلغاء"), null).show()
+    }
+
+    private fun sendFamily() {
+        if (book.txs.isEmpty()) { toast(L("Nothing to send yet", "لا يوجد ما يُرسَل بعد")); return }
+        if (Prefs.shareName(this).isEmpty()) {
+            askText(L("Your name, as the receiver will see it", "اسمك كما سيظهر عند المستلِم"), L("Name", "الاسم"), "", false) { name -> if (name.isNotEmpty()) { Prefs.setShareName(this, name.take(30)); sendFamily() } }
+            return
+        }
+        val first = Prefs.lastShare(this) == 0L
+        fun send(newOnly: Boolean) {
+            try {
+                val t = System.currentTimeMillis()
+                val f = Share.buildFamilyFile(this, db, newOnly, t)
+                Prefs.setLastShare(this, t)
+                val uri = FilesProvider.uri("share", f.name)
+                val i = Intent(Intent.ACTION_SEND).setType("application/octet-stream").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                i.clipData = ClipData.newRawUri(f.name, uri)
+                startActivity(Intent.createChooser(i, L("Send to the parent", "إرسال إلى الوالد")))
+            } catch (e: Exception) { toast(L("The file could not be made: ", "تعذّر إنشاء الملف: ") + (e.message ?: "")) }
+        }
+        if (first) send(false)
+        else choose(L("What to send?", "ماذا تريد أن ترسل؟"), listOf(L("What is new since the last send (smaller file)", "الجديد منذ آخر إرسال (ملف أصغر)"), L("Everything, with every photo and voice note", "كل شيء مع كل الصور والتسجيلات"))) { send(it == 0) }
+    }
+
+    private fun openAtt(file: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(FilesProvider.uri("att", file), FilesProvider.mime(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: Exception) { toast(L("No app on this phone can open it", "لا يوجد تطبيق على الهاتف لفتحه")) }
+    }
+
+    /** A movement that came from a family member: everything about it, read only, with its photos and voice notes to open. */
+    private fun detail(t: Tx) {
+        val atts = db.atts(t.id)
+        val lines = ArrayList<String>()
+        lines.add(L("Amount: ", "المبلغ: ") + money(t.amount) + " " + CUR + if (t.fee > 0) " + " + L("fee ", "رسوم ") + money(t.fee) else "")
+        lines.add(L("When: ", "الوقت: ") + T.full(t.ts))
+        if (t.xAcc.isNotEmpty()) lines.add(L("Account: ", "الحساب: ") + t.xAcc + if (t.type == TRF) L(" → ", " ← ") + t.xTo else "")
+        if (t.type == EXP) lines.add(L("Group: ", "التصنيف: ") + book.groupNameOf(t))
+        if (t.note.isNotEmpty()) lines.add(L("Note: ", "ملاحظة: ") + t.note)
+        lines.add(L("Recorded: ", "سُجِّلت: ") + T.full(t.created))
+        val info = lines.size
+        var photos = 0; var voices = 0
+        for (a in atts) lines.add(Media.label(a.kind, if (a.kind == Media.AUDIO) ++voices else ++photos) + "  ›")
+        AlertDialog.Builder(this).setTitle(book.title(t))
+            .setItems(lines.toTypedArray()) { _, which -> if (which >= info) openAtt(atts[which - info].file) }
+            .setPositiveButton(L("Close", "إغلاق"), null).show()
     }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt("tab", tab); out.putInt("ym", statsYm) }
@@ -185,7 +267,7 @@ class MainActivity : Activity() {
     /** One movement: a tile in its group's colour, what it was over where and when, the amount at the end. check: a tick box before it. */
     private fun txRow(t: Tx, check: Boolean? = null, metaText: String? = null, onClick: () -> Unit): LinearLayout {
         val name = book.title(t)
-        val tone = when (t.type) { INC -> pal.plus; TRF -> pal.company; else -> book.groupColor(t.group) }
+        val tone = when (t.type) { INC -> pal.plus; TRF -> pal.company; else -> book.groupColorOf(t) }
         val r = row().apply { setPadding(0, dp(9), 0, dp(9)); isClickable = true; setOnClickListener { onClick() } }
         if (check != null) r.addView(label(if (check) "✓" else "", 14f, pal.onAccent, true).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -199,14 +281,16 @@ class MainActivity : Activity() {
         }, lp(dp(42), dp(42), r = dp(12)))
         val mid = column()
         mid.addView(label(name, 15f, pal.ink, true))
-        val meta = metaText ?: when (t.type) {
-            EXP -> book.groupName(t.group) + " · " + book.accName(t.acc)
-            INC -> book.accName(t.acc)
+        val metaBase = metaText ?: when (t.type) {
+            EXP -> book.groupNameOf(t) + " · " + book.accNameOf(t)
+            INC -> book.accNameOf(t)
             else -> if (t.fee > 0) L("Fee ", "الرسوم ") + money(t.fee) else L("Between my accounts", "بين حساباتي")
-        } + " · " + T.nice(t.ts, now) + (if (t.company) " · " + L("Company", "الشركة") else "") + (if (t.type != TRF && t.party != 0L && t.note.isNotEmpty()) " · " + t.note else "")
+        } + " · " + T.nice(t.ts, now) + (if (t.company) " · " + L("Company", "الشركة") else "") + (if (t.type != TRF && (t.party != 0L || t.xParty.isNotEmpty()) && t.note.isNotEmpty()) " · " + t.note else "")
+        val clips = book.attCount[t.id] ?: 0
+        val meta = if (clips > 0) "📎$clips · $metaBase" else metaBase
         mid.addView(label(meta, 12.5f, pal.soft), lp(WRAP, WRAP, t = dp(5)))
         r.addView(mid, lp(0, WRAP, 1f))
-        val amount = when (t.type) { INC -> "+ " + secret(t.amount); TRF -> money(t.amount); else -> "− " + money(t.amount + t.fee) }
+        val amount = when (t.type) { INC -> "+ " + (if (t.owner != 0L) money(t.amount) else secret(t.amount)); TRF -> money(t.amount); else -> "− " + money(t.amount + t.fee) }
         r.addView(label(amount, 15f, when { t.type == INC -> pal.plus; t.type == TRF -> pal.soft; t.company -> pal.company; else -> pal.ink }, true), lp(WRAP, WRAP, l = dp(10)))
         return r
     }
@@ -311,6 +395,23 @@ class MainActivity : Activity() {
             col.addView(c, lp(MATCH, WRAP, t = dp(12)))
         }
 
+        for (m in book.members) {
+            val m0 = T.monthStart(s.ym); val m1 = T.monthStart(s.ym + 1)
+            val theirs = book.shared.filter { it.owner == m.id && it.ts in m0 until m1 }
+            val spent = theirs.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (it.type != INC) it.fee else 0L) }
+            val gave = if (m.party == 0L) 0L else book.txs.filter { it.type == EXP && it.party == m.party && it.ts in m0 until m1 }.sumOf { it.amount }
+            val c = card(pal).apply { isClickable = true; setOnClickListener { viewMember = m.id; clearFilter(); go(1) } }
+            val mt = row()
+            mt.addView(label(m.name, 15f, pal.ink, true), lp(0, WRAP, 1f))
+            mt.addView(label(L("last file ", "آخر ملف ") + T.nice(m.updated, now) + "  " + L("›", "‹"), 12.5f, pal.soft))
+            c.addView(mt)
+            val two = row()
+            two.addView(column().apply { addView(label(L("I gave this month", "أعطيتُه هذا الشهر"), 12.5f, pal.soft)); addView(label(money(gave), 17f, pal.ink, true), lp(WRAP, WRAP, t = dp(5))) }, lp(0, WRAP, 1f))
+            two.addView(column().apply { addView(label(L("Spent this month", "صرف هذا الشهر"), 12.5f, pal.soft)); addView(label(money(spent), 17f, pal.accent, true), lp(WRAP, WRAP, t = dp(5))) }, lp(0, WRAP, 1f))
+            c.addView(two, lp(MATCH, WRAP, t = dp(10)))
+            col.addView(c, lp(MATCH, WRAP, t = dp(12)))
+        }
+
         val day0 = T.dayStart(now)
         val days = (13 downTo 0).map { T.addDays(day0, -it) }
         val per = book.personal.filter { it.tx.ts >= days[0] }.groupBy { T.dayStart(it.tx.ts) }.mapValues { (_, v) -> v.sumOf { it.amount } }
@@ -384,6 +485,19 @@ class MainActivity : Activity() {
 
     private fun movements(col: LinearLayout) {
         col.addView(title(L("Movements", "الحركات")))
+        val member = book.members.firstOrNull { it.id == viewMember }
+        if (member == null) viewMember = 0L
+        if (book.members.isNotEmpty()) {
+            val who = row()
+            for ((id, name) in listOf(0L to L("Mine", "حركاتي")) + book.members.map { it.id to it.name }) {
+                val on = id == viewMember
+                who.addView(pill(name, if (on) pal.accent else pal.card, if (on) pal.onAccent else pal.ink, 14f).apply {
+                    setPadding(dp(16), dp(10), dp(16), dp(10)); setOnClickListener { viewMember = id; render() }
+                }, lp(WRAP, WRAP, r = dp(8)))
+            }
+            col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(who) }, lp(MATCH, WRAP, t = dp(12)))
+        }
+        if (member != null) { memberView(col, member); return }
 
         val search = EditText(this).apply {
             hint = L("Search a name or a note", "ابحث عن اسم أو ملاحظة")
@@ -431,6 +545,50 @@ class MainActivity : Activity() {
         txBox = box
         col.addView(box, lp(MATCH, WRAP))
         fillMovements()
+    }
+
+    /** What a family member recorded on their own phone, as of their last file: read only, apart from my own money. */
+    private fun memberView(col: LinearLayout, m: Member) {
+        val range = periodRange(fPeriod, fYm, fFrom, fTo)
+        val list = book.shared.filter { it.owner == m.id && it.ts in range && (fType < 0 || it.type == fType) }
+        val chipsRow = row()
+        chipsRow.addView(pill(periodName(fPeriod, fYm, fFrom, fTo) + "  ▾", pal.accent, pal.onAccent, 13.5f).apply {
+            setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { choosePeriod { p, a, b -> fPeriod = p; fFrom = a; fTo = b; render() } }
+        }, lp(WRAP, WRAP, r = dp(8)))
+        val typeNames = listOf(L("Expenses", "المصروفات"), L("Income", "الوارد"), L("Transfers", "التحويلات"))
+        chipsRow.addView(pill((if (fType < 0) L("Type", "النوع") else typeNames[fType]) + "  ▾", if (fType >= 0) pal.accent else pal.card, if (fType >= 0) pal.onAccent else pal.ink, 13.5f).apply {
+            setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { choose(L("Type", "النوع"), listOf(L("All", "الكل")) + typeNames) { fType = it - 1; render() } }
+        }, lp(WRAP, WRAP))
+        col.addView(chipsRow, lp(MATCH, WRAP, t = dp(10)))
+        col.addView(label(L("As of the file of ", "بحسب ملف ") + T.full(m.updated), 12.5f, pal.soft), lp(WRAP, WRAP, l = dp(4), t = dp(8)))
+
+        val spent = list.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (it.type != INC) it.fee else 0L) }
+        val received = list.filter { it.type == INC }.sumOf { it.amount }
+        val gave = if (m.party == 0L) 0L else book.txs.filter { it.type == EXP && it.party == m.party && it.ts in range }.sumOf { it.amount }
+        val sum = row()
+        sum.addView(stat(L("I gave", "أعطيتُه"), money(gave)), lp(0, WRAP, 1f))
+        sum.addView(stat(L("Received (his record)", "استلم (بتسجيله)"), money(received), pal.plus), lp(0, WRAP, 1f, l = dp(10)))
+        sum.addView(stat(L("Spent", "صرف"), money(spent), pal.accent), lp(0, WRAP, 1f, l = dp(10)))
+        col.addView(sum, lp(MATCH, WRAP, t = dp(10)))
+        if (m.party != 0L && gave != received) col.addView(label(L("What I gave and what was recorded as received differ by ", "الفرق بين ما أعطيتُه وما سُجِّل مستلَمًا: ") + money(Math.abs(gave - received)), 12.5f, pal.warn, false, 2), lp(WRAP, WRAP, l = dp(4), t = dp(8)))
+
+        if (list.isEmpty()) { col.addView(emptyCard(L("Nothing in this period.", "لا توجد حركات في هذه الفترة.")), lp(MATCH, WRAP, t = dp(12))); return }
+        val byGroup = list.filter { it.type == EXP }.groupBy { it.xGroup }.map { (g, v) -> Triple(g.ifEmpty { L("Other", "أخرى") }, v.sumOf { it.amount }, v[0].xColor) }.sortedByDescending { it.second }
+        if (byGroup.isNotEmpty()) {
+            val groups = card(pal)
+            groups.addView(section(L("Where it went", "أين صُرف")))
+            for ((g, v, color) in byGroup) {
+                val r = row()
+                r.addView(label(g, 15f, pal.ink, true), lp(0, WRAP, 1f))
+                r.addView(label(money(v), 15f, pal.ink, true))
+                groups.addView(r, lp(MATCH, WRAP, t = dp(14)))
+                groups.addView(meter(v.toFloat() / byGroup[0].second, if (color != 0) color else pal.soft, pal.track), lp(MATCH, WRAP, t = dp(7)))
+            }
+            col.addView(groups, lp(MATCH, WRAP, t = dp(12)))
+        }
+        val rows = listCard()
+        list.take(300).forEach { t -> rows.addView(txRow(t) { detail(t) }) }
+        col.addView(rows, lp(MATCH, WRAP, t = dp(12)))
     }
 
     /** The sums and the rows under the filter. Called alone while the person types in the search box, so the box keeps its focus. */
@@ -775,6 +933,22 @@ class MainActivity : Activity() {
         }
         col.addView(groups, lp(MATCH, WRAP, t = dp(12)))
 
+        if (book.members.isNotEmpty()) {
+            val fam = card(pal)
+            fam.addView(section(L("Family: who sends me their movements", "العائلة: من يرسلون لي حركاتهم")))
+            for (m in book.members) manageRow(fam, pal.accent, m.name, book.shared.count { it.owner == m.id }.toString() + L(" movements", " حركة")) {
+                val ps = book.parties.filter { it.dir != 2 }
+                choose(m.name, listOf(L("Among my parties, it is: ", "هو من بين جهاتي: ") + (book.party(m.party)?.name ?: "—"), L("Remove and forget what was received", "إزالة وحذف ما استُلم منه"))) { which ->
+                    if (which == 0) choose(m.name, ps.map { it.name }) { db.saveMember(m.id, m.uid, m.name, ps[it].id, m.updated); reload() }
+                    else AlertDialog.Builder(this).setTitle(L("Remove ", "إزالة ") + m.name + L("?", "؟"))
+                        .setMessage(L("Everything received from this phone is deleted here. Your own movements stay.", "سيُحذف هنا كل ما استُلم من هاتفه. حركاتك أنت تبقى."))
+                        .setPositiveButton(L("Remove", "إزالة")) { _, _ -> db.deleteMember(m); viewMember = 0L; reload() }
+                        .setNegativeButton(L("Cancel", "إلغاء"), null).show()
+                }
+            }
+            col.addView(fam, lp(MATCH, WRAP, t = dp(12)))
+        }
+
         // data
         val data = card(pal)
         data.addView(section(L("My data", "بياناتي")))
@@ -790,6 +964,11 @@ class MainActivity : Activity() {
             if (book.txs.isEmpty()) toast(L("Nothing to export yet", "لا يوجد ما يُصدَّر بعد"))
             else unlock { save("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Masarif_$stamp.xlsx", REQ_XLSX) }
         }
+        action(L("Export everything as a ZIP, with the invoices", "تصدير الكل في ملف ZIP مع الفواتير"), L("The Excel workbook and a folder of every photo and voice note, each named after its movement", "ملف Excel ومجلد يحوي كل الصور والتسجيلات، وكل ملف باسم حركته")) {
+            if (book.txs.isEmpty()) toast(L("Nothing to export yet", "لا يوجد ما يُصدَّر بعد"))
+            else unlock { save("application/zip", "Masarif_$stamp.zip", REQ_ZIP) }
+        }
+        action(L("Send my movements to the parent", "إرسال حركاتي إلى الوالد"), L("One file to send by WhatsApp. The parent taps it and it opens in their Masarif, under your name.", "ملف واحد يُرسَل عبر واتساب. يضغط عليه الوالد فيُفتح في Masarif عنده تحت اسمك.")) { sendFamily() }
         action(L("Save a backup", "حفظ نسخة احتياطية"), L("One file with everything, to keep in Drive or send to yourself", "ملف واحد يحوي كل شيء، احفظه في Drive أو أرسله إلى نفسك")) {
             unlock { save("application/json", "Masarif_backup_$stamp.json", REQ_BACKUP) }
         }
@@ -864,6 +1043,10 @@ class MainActivity : Activity() {
                     contentResolver.openOutputStream(uri)?.use { Xlsx.write(db.book(), System.currentTimeMillis(), it) }
                     toast(L("Excel file saved", "تم حفظ ملف Excel"))
                     try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { }
+                }
+                REQ_ZIP -> {
+                    contentResolver.openOutputStream(uri)?.use { Share.writeExport(this, db, System.currentTimeMillis(), it) }
+                    toast(L("ZIP file saved", "تم حفظ ملف ZIP"))
                 }
                 REQ_BACKUP -> {
                     contentResolver.openOutputStream(uri)?.use { it.write(db.toJson().toByteArray(Charsets.UTF_8)) }

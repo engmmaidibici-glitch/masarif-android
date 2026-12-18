@@ -43,7 +43,21 @@ data class Tx(
     val reimbursed: Boolean = false,
     val reimbTs: Long = 0,
     val reimbTx: Long = 0,
+    // A movement received from a family member's phone: owner is the member, rid its id over there, and the names come as text.
+    val owner: Long = 0,
+    val rid: Long = 0,
+    val xAcc: String = "",
+    val xTo: String = "",
+    val xParty: String = "",
+    val xGroup: String = "",
+    val xColor: Int = 0,
 )
+
+/** A photo (kind 0) or a voice note (kind 1) kept with a movement. file: its name in the app's own folder. */
+data class Att(val id: Long, val tx: Long, val kind: Int, val file: String)
+
+/** A family member who sends me their movements. party: who they are among my own parties, so what I gave them can be set beside what they spent. */
+data class Member(val id: Long, val uid: String, val name: String, val party: Long, val updated: Long)
 
 object Defaults {
     class G(val key: String, val en: String, val ar: String, val color: Int)
@@ -77,7 +91,8 @@ object Defaults {
 class Spend(val tx: Tx, val amount: Long, val group: Long, val isFee: Boolean)
 
 /** Everything that is saved, with the lookups and the sums that the screens share. */
-class Book(val accounts: List<Account>, val groups: List<Group>, val parties: List<Party>, val txs: List<Tx>) {
+class Book(val accounts: List<Account>, val groups: List<Group>, val parties: List<Party>, val txs: List<Tx>,
+           val shared: List<Tx> = emptyList(), val members: List<Member> = emptyList(), val attCount: Map<Long, Int> = emptyMap()) {
     private val accMap = accounts.associateBy { it.id }
     private val groupMap = groups.associateBy { it.id }
     private val partyMap = parties.associateBy { it.id }
@@ -91,7 +106,15 @@ class Book(val accounts: List<Account>, val groups: List<Group>, val parties: Li
     fun groupName(id: Long): String = groupMap[id]?.label ?: L("Other", "أخرى")
     fun groupColor(id: Long): Int = groupMap[id]?.color ?: 0xFF7D8B86.toInt()
 
+    fun accNameOf(t: Tx): String = if (t.owner != 0L) t.xAcc else accName(t.acc)
+    fun groupNameOf(t: Tx): String = if (t.owner != 0L) t.xGroup.ifEmpty { L("Other", "أخرى") } else groupName(t.group)
+    fun groupColorOf(t: Tx): Int = if (t.owner != 0L) (if (t.xColor != 0) t.xColor else 0xFF7D8B86.toInt()) else groupColor(t.group)
+
     fun title(t: Tx): String = when {
+        t.owner != 0L && t.type == TRF -> t.xAcc + L(" → ", " ← ") + t.xTo
+        t.owner != 0L && t.xParty.isNotEmpty() -> t.xParty
+        t.owner != 0L && t.note.isNotEmpty() -> t.note
+        t.owner != 0L -> if (t.type == INC) L("Income", "وارد") else groupNameOf(t)
         t.type == TRF -> accName(t.acc) + L(" → ", " ← ") + accName(t.toAcc)
         t.party != 0L && partyMap[t.party] != null -> partyMap[t.party]!!.name
         t.note.isNotEmpty() -> t.note

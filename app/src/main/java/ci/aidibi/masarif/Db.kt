@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
 object Prefs {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("masarif", Context.MODE_PRIVATE)
@@ -27,6 +29,12 @@ object Prefs {
     fun setLock(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("lock", v).apply() }
     fun lastAcc(ctx: Context): Long = sp(ctx).getLong("last_acc", 0L)
     fun setLastAcc(ctx: Context, v: Long) { sp(ctx).edit().putLong("last_acc", v).apply() }
+    /** What tells this phone apart when its movements are sent to a parent. */
+    fun uid(ctx: Context): String = sp(ctx).getString("uid", null) ?: UUID.randomUUID().toString().also { sp(ctx).edit().putString("uid", it).apply() }
+    fun shareName(ctx: Context): String = sp(ctx).getString("share_name", "") ?: ""
+    fun setShareName(ctx: Context, v: String) { sp(ctx).edit().putString("share_name", v).apply() }
+    fun lastShare(ctx: Context): Long = sp(ctx).getLong("last_share", 0L)
+    fun setLastShare(ctx: Context, v: Long) { sp(ctx).edit().putLong("last_share", v).apply() }
 }
 
 /** Balances are open only for a while after the fingerprint: see MainActivity. */
@@ -36,24 +44,33 @@ object Session {
     fun visible(ctx: Context): Boolean = !Prefs.lock(ctx) || open
 }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 3) {
+class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 4) {
 
     companion object {
         @Volatile private var inst: Db? = null
         fun get(ctx: Context): Db = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
-        private const val TX_COLS = "id, ts, created, type, amount, fee, acc, to_acc, party, grp, note, company, reimb, reimb_ts, reimb_tx"
+        private const val TX_COLS = "id, ts, created, type, amount, fee, acc, to_acc, party, grp, note, company, reimb, reimb_ts, reimb_tx, owner, rid, x_acc, x_to, x_party, x_group, x_color"
+        fun attDir(ctx: Context): File = File(ctx.filesDir, "att").apply { mkdirs() }
     }
 
     private fun schema(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE acc (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL, opening INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE grp (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE party (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, grp INTEGER NOT NULL DEFAULT 0, dir INTEGER NOT NULL DEFAULT 0)")
-        db.execSQL("CREATE TABLE tx (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, created INTEGER NOT NULL, type INTEGER NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL DEFAULT 0, acc INTEGER NOT NULL, to_acc INTEGER NOT NULL DEFAULT 0, party INTEGER NOT NULL DEFAULT 0, grp INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', company INTEGER NOT NULL DEFAULT 0, reimb INTEGER NOT NULL DEFAULT 0, reimb_ts INTEGER NOT NULL DEFAULT 0, reimb_tx INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE tx (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, created INTEGER NOT NULL, type INTEGER NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL DEFAULT 0, acc INTEGER NOT NULL, to_acc INTEGER NOT NULL DEFAULT 0, party INTEGER NOT NULL DEFAULT 0, grp INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', company INTEGER NOT NULL DEFAULT 0, reimb INTEGER NOT NULL DEFAULT 0, reimb_ts INTEGER NOT NULL DEFAULT 0, reimb_tx INTEGER NOT NULL DEFAULT 0, owner INTEGER NOT NULL DEFAULT 0, rid INTEGER NOT NULL DEFAULT 0, x_acc TEXT NOT NULL DEFAULT '', x_to TEXT NOT NULL DEFAULT '', x_party TEXT NOT NULL DEFAULT '', x_group TEXT NOT NULL DEFAULT '', x_color INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX tx_ts ON tx (ts)")
+        extras(db)
         for (g in Defaults.groups) db.insert("grp", null, ContentValues().apply { put("key", g.key); put("name", ""); put("color", g.color) })
         for ((name, key, color) in Defaults.accounts) db.insert("acc", null, ContentValues().apply { put("key", key); put("name", name); put("color", color) })
         for ((name, key) in Defaults.parties) db.insert("party", null, ContentValues().apply { put("name", name); put("grp", groupId(db, key)); put("dir", 1) })
         for ((name, key) in Defaults.sources) db.insert("party", null, ContentValues().apply { put("name", name); put("grp", groupId(db, key)); put("dir", 2) })
+    }
+
+    /** Version 4: attachments, and family members who send their movements. */
+    private fun extras(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE att (id INTEGER PRIMARY KEY AUTOINCREMENT, tx INTEGER NOT NULL, kind INTEGER NOT NULL, file TEXT NOT NULL)")
+        db.execSQL("CREATE INDEX att_tx ON att (tx)")
+        db.execSQL("CREATE TABLE member (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, name TEXT NOT NULL, party INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0)")
     }
 
     private fun groupId(db: SQLiteDatabase, key: String): Long = db.rawQuery("SELECT id FROM grp WHERE key = ?", arrayOf(key)).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
@@ -76,7 +93,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
                 })
             }
             db.execSQL("DROP TABLE e")
-        } else if (oldVersion < 3) {
+            return
+        }
+        if (oldVersion < 4) {
+            for (c in listOf("owner INTEGER NOT NULL DEFAULT 0", "rid INTEGER NOT NULL DEFAULT 0", "x_acc TEXT NOT NULL DEFAULT ''", "x_to TEXT NOT NULL DEFAULT ''", "x_party TEXT NOT NULL DEFAULT ''", "x_group TEXT NOT NULL DEFAULT ''", "x_color INTEGER NOT NULL DEFAULT 0"))
+                db.execSQL("ALTER TABLE tx ADD COLUMN $c")
+            extras(db)
+        }
+        if (oldVersion < 3) {
             // Version 3: a party is someone I pay, a source of income, or both. The ones that came with the app are payees.
             db.execSQL("ALTER TABLE party ADD COLUMN dir INTEGER NOT NULL DEFAULT 0")
             for ((name, _) in Defaults.parties) db.execSQL("UPDATE party SET dir = 1 WHERE name = ? AND id NOT IN (SELECT party FROM tx WHERE type = 1)", arrayOf<Any>(name))
@@ -85,7 +109,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
     }
 
     private fun readTx(c: Cursor) = Tx(c.getLong(0), c.getLong(1), c.getLong(2), c.getInt(3), c.getLong(4), c.getLong(5), c.getLong(6), c.getLong(7), c.getLong(8), c.getLong(9),
-        c.getString(10), c.getInt(11) != 0, c.getInt(12) != 0, c.getLong(13), c.getLong(14))
+        c.getString(10), c.getInt(11) != 0, c.getInt(12) != 0, c.getLong(13), c.getLong(14),
+        c.getLong(15), c.getLong(16), c.getString(17), c.getString(18), c.getString(19), c.getString(20), c.getInt(21))
 
     /** Everything, the newest movement first. */
     fun book(): Book {
@@ -94,8 +119,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         db.rawQuery("SELECT id, key, name, color, opening FROM acc ORDER BY id", null).use { c -> while (c.moveToNext()) accounts.add(Account(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4))) }
         db.rawQuery("SELECT id, key, name, color FROM grp ORDER BY id", null).use { c -> while (c.moveToNext()) groups.add(Group(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3))) }
         db.rawQuery("SELECT id, name, grp, dir FROM party ORDER BY name COLLATE NOCASE", null).use { c -> while (c.moveToNext()) parties.add(Party(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3))) }
-        db.rawQuery("SELECT $TX_COLS FROM tx ORDER BY ts DESC, id DESC", null).use { c -> while (c.moveToNext()) txs.add(readTx(c)) }
-        return Book(accounts, groups, parties, txs)
+        val shared = ArrayList<Tx>(); val members = ArrayList<Member>(); val attCount = HashMap<Long, Int>()
+        db.rawQuery("SELECT $TX_COLS FROM tx ORDER BY ts DESC, id DESC", null).use { c -> while (c.moveToNext()) { val t = readTx(c); if (t.owner == 0L) txs.add(t) else shared.add(t) } }
+        db.rawQuery("SELECT id, uid, name, party, updated FROM member ORDER BY id", null).use { c -> while (c.moveToNext()) members.add(Member(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3), c.getLong(4))) }
+        db.rawQuery("SELECT tx, COUNT(*) FROM att GROUP BY tx", null).use { c -> while (c.moveToNext()) attCount[c.getLong(0)] = c.getInt(1) }
+        return Book(accounts, groups, parties, txs, shared, members, attCount)
     }
 
     fun tx(id: Long): Tx? = readableDatabase.rawQuery("SELECT $TX_COLS FROM tx WHERE id = ?", arrayOf(id.toString())).use { c -> if (c.moveToFirst()) readTx(c) else null }
@@ -104,6 +132,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         put("ts", t.ts); put("created", t.created); put("type", t.type); put("amount", t.amount); put("fee", t.fee); put("acc", t.acc); put("to_acc", t.toAcc)
         put("party", t.party); put("grp", t.group); put("note", t.note); put("company", if (t.company) 1 else 0)
         put("reimb", if (t.reimbursed) 1 else 0); put("reimb_ts", t.reimbTs); put("reimb_tx", t.reimbTx)
+        put("owner", t.owner); put("rid", t.rid); put("x_acc", t.xAcc); put("x_to", t.xTo); put("x_party", t.xParty); put("x_group", t.xGroup); put("x_color", t.xColor)
     }
 
     fun insertTx(t: Tx): Long = writableDatabase.insert("tx", null, values(t))
@@ -114,7 +143,35 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         val t = tx(id) ?: return
         val db = writableDatabase
         if (t.reimbTx != 0L) db.delete("tx", "id = ?", arrayOf(t.reimbTx.toString()))
+        for (a in atts(id)) deleteAtt(a)
         db.delete("tx", "id = ?", arrayOf(id.toString()))
+    }
+
+    // attachments
+    fun atts(txId: Long): List<Att> {
+        val out = ArrayList<Att>()
+        readableDatabase.rawQuery("SELECT id, tx, kind, file FROM att WHERE tx = ? ORDER BY id", arrayOf(txId.toString())).use { c -> while (c.moveToNext()) out.add(Att(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3))) }
+        return out
+    }
+    fun allAtts(): List<Att> {
+        val out = ArrayList<Att>()
+        readableDatabase.rawQuery("SELECT id, tx, kind, file FROM att ORDER BY tx, id", null).use { c -> while (c.moveToNext()) out.add(Att(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3))) }
+        return out
+    }
+    fun addAtt(txId: Long, kind: Int, file: String): Long = writableDatabase.insert("att", null, ContentValues().apply { put("tx", txId); put("kind", kind); put("file", file) })
+    fun deleteAtt(a: Att) { writableDatabase.delete("att", "id = ?", arrayOf(a.id.toString())); File(attDir(ctx), a.file).delete() }
+
+    // family members
+    fun saveMember(id: Long, uid: String, name: String, party: Long, updated: Long): Long {
+        val v = ContentValues().apply { put("uid", uid); put("name", name); put("party", party); put("updated", updated) }
+        return if (id == 0L) writableDatabase.insert("member", null, v) else { writableDatabase.update("member", v, "id = ?", arrayOf(id.toString())); id }
+    }
+    /** Forgets a member and everything that came from their phone. My own movements stay. */
+    fun deleteMember(m: Member) {
+        val ids = ArrayList<Long>()
+        readableDatabase.rawQuery("SELECT id FROM tx WHERE owner = ?", arrayOf(m.id.toString())).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        for (id in ids) { for (a in atts(id)) deleteAtt(a); writableDatabase.delete("tx", "id = ?", arrayOf(id.toString())) }
+        writableDatabase.delete("member", "id = ?", arrayOf(m.id.toString()))
     }
 
     /** The company paid these back onto one account: each becomes reimbursed, and one income is written for the sum. */
@@ -192,7 +249,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("tx", null, null); db.delete("party", null, null); db.delete("grp", null, null); db.delete("acc", null, null)
+            db.delete("tx", "owner = 0", null); db.delete("party", null, null); db.delete("grp", null, null); db.delete("acc", null, null)
             for (i in 0 until accounts.length()) { val o = accounts.getJSONObject(i); db.insert("acc", null, ContentValues().apply { put("id", o.getLong("id")); put("key", o.optString("key")); put("name", o.optString("name")); put("color", o.getInt("color")); put("opening", o.optLong("opening")) }) }
             for (i in 0 until groups.length()) { val o = groups.getJSONObject(i); db.insert("grp", null, ContentValues().apply { put("id", o.getLong("id")); put("key", o.optString("key")); put("name", o.optString("name")); put("color", o.getInt("color")) }) }
             for (i in 0 until parties.length()) { val o = parties.getJSONObject(i); db.insert("party", null, ContentValues().apply { put("id", o.getLong("id")); put("name", o.getString("name")); put("grp", o.optLong("group")); put("dir", o.optInt("dir")) }) }

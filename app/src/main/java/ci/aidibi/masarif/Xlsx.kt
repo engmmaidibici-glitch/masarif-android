@@ -35,7 +35,7 @@ object Xlsx {
 
     private fun serial(ts: Long): Double = (ts + TimeZone.getDefault().getOffset(ts)) / 86_400_000.0 + 25569.0
 
-    fun write(book: Book, now: Long, out: OutputStream) {
+    fun write(book: Book, now: Long, out: OutputStream, attNames: Map<Long, List<String>> = emptyMap()) {
         val list = book.txs.sortedBy { it.ts }
         val yes = L("Yes", "نعم"); val no = L("Not yet", "ليس بعد")
         val personal = L("Personal", "شخصي"); val company = L("Company", "الشركة")
@@ -44,20 +44,20 @@ object Xlsx {
         val cur = "($CUR)"
 
         // 1. every movement
-        val s1 = Sheet(L("Movements", "الحركات"), listOf(13, 8, 12, 14, 12, 16, 16, 20, 22, 30, 12, 13, 14, 18))
+        val s1 = Sheet(L("Movements", "الحركات"), listOf(13, 8, 12, 14, 12, 16, 16, 20, 22, 30, 12, 13, 14, 18, 40))
         s1.row(s(L("Date", "التاريخ"), H_BLUE), s(L("Time", "الوقت"), H_BLUE), s(L("Type", "النوع"), H_BLUE), s(L("Amount $cur", "المبلغ $cur"), H_BLUE), s(L("Fee $cur", "الرسوم $cur"), H_BLUE),
             s(L("Account", "الحساب"), H_BLUE), s(L("To account", "إلى حساب"), H_BLUE), s(L("Party", "الجهة"), H_BLUE), s(L("Note", "ملاحظة"), H_BLUE),
             s(L("Group", "التصنيف"), H_GREEN), s(L("Personal / Company", "شخصي / الشركة"), H_GREEN),
-            s(L("Reimbursed", "تم الاسترداد"), H_ORANGE), s(L("Reimbursed on", "تاريخ الاسترداد"), H_ORANGE), s(L("Recorded at", "وقت التسجيل"), H_BLUE))
+            s(L("Reimbursed", "تم الاسترداد"), H_ORANGE), s(L("Reimbursed on", "تاريخ الاسترداد"), H_ORANGE), s(L("Recorded at", "وقت التسجيل"), H_BLUE), s(L("Attachments (files in the Invoices folder)", "المرفقات (ملفات في مجلد الفواتير)"), H_BLUE))
         for (t in list) {
             val day = Math.floor(serial(t.ts))
             s1.row(d(day, DATE), d(serial(t.ts) - day, TIME), s(typeName[t.type]), n(t.amount), if (t.fee > 0) n(t.fee) else s(""),
                 s(book.accName(t.acc)), s(if (t.type == TRF) book.accName(t.toAcc) else ""), s(book.party(t.party)?.name ?: ""), s(t.note),
                 s(if (t.type == EXP) book.groupName(t.group) else ""), s(if (t.type == TRF) "" else if (t.company) company else personal),
                 if (t.type == EXP && t.company) s(if (t.reimbursed) yes else no) else s(""),
-                if (t.reimbursed && t.reimbTs > 0) d(Math.floor(serial(t.reimbTs)), DATE) else s(""), s(T.iso(t.created) + " " + T.time(t.created)))
+                if (t.reimbursed && t.reimbTs > 0) d(Math.floor(serial(t.reimbTs)), DATE) else s(""), s(T.iso(t.created) + " " + T.time(t.created)), s((attNames[t.id] ?: emptyList()).joinToString(", ")))
         }
-        s1.filterCols = 14
+        s1.filterCols = 15
 
         // 2. by month
         val s2 = Sheet(L("By month", "حسب الشهر"), listOf(22, 18, 16, 20, 16, 12))
