@@ -101,7 +101,11 @@ class MainActivity : Activity() {
         content.removeAllViews()
         val col = column().apply { setPadding(dp(16), dp(18), dp(16), dp(96)) }
         when (tab) { 0 -> home(col); 1 -> stats(col); 2 -> company(col); else -> settings(col) }
-        content.addView(ScrollView(this).apply { addView(col, FrameLayout.LayoutParams(MATCH, WRAP)) }, FrameLayout.LayoutParams(MATCH, MATCH))
+        // On a wide screen (an unfolded Fold, a tablet, landscape) the column stays readable and centred.
+        val wide = resources.displayMetrics.widthPixels > dp(680)
+        content.addView(ScrollView(this).apply {
+            addView(col, FrameLayout.LayoutParams(if (wide) dp(640) else MATCH, WRAP, Gravity.CENTER_HORIZONTAL))
+        }, FrameLayout.LayoutParams(MATCH, MATCH))
         fab.visibility = if (tab == 3) View.GONE else View.VISIBLE
         renderNav()
     }
