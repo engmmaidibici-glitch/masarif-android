@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#F2F6F3</color>
+    <color name="ink">#10231B</color>
+    <color name="accent">#0B7A4B</color>
+    <color name="dialog_bg">#FFFFFF</color>
+    <color name="icon_bg">#0B7A4B</color>
+    <color name="w_bg">#0B5F3C</color>
+    <color name="w_ink">#FFFFFF</color>
+    <color name="w_soft">#BFE3D0</color>
+    <color name="w_blue">#CFE3FF</color>
+    <color name="w_fill">#8FE3B4</color>
+    <color name="w_track">#40FFFFFF</color>
+</resources>
