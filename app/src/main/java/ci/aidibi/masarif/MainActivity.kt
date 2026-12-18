@@ -2,6 +2,7 @@ package ci.aidibi.masarif
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -21,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : Activity() {
@@ -35,8 +37,14 @@ class MainActivity : Activity() {
     private val sel = HashSet<Long>()   // ticked on the company screen
     private var statsYm = 0
     private var statsKind = 0           // 0 all, 1 personal, 2 company
+    private var sPeriod = 6             // the period of the Stats screen: same codes as fPeriod
+    private var sFrom = 0L
+    private var sTo = 0L
+    private var chartKind = 0           // 0 bars, 1 running total, 2 shares
     // the filter of the Movements screen
-    private var fPeriod = 2             // 0 today, 1 week, 2 month, 3 last month, 4 year, 5 all, 6 the month fYm
+    private var fPeriod = 2             // 0 today, 1 week, 2 month, 3 last month, 4 year, 5 all, 6 the month fYm, 7 from fFrom to fTo
+    private var fFrom = 0L
+    private var fTo = 0L
     private var fYm = 0
     private var fType = -1
     private var fAcc = 0L
@@ -326,26 +334,42 @@ class MainActivity : Activity() {
 
     private fun clearFilter() { fPeriod = 2; fType = -1; fAcc = 0L; fParty = 0L; fGroup = 0L; fKind = 0; fText = "" }
 
-    private fun periodName(): String = when (fPeriod) {
+    private fun periodName(p: Int, ym: Int, from: Long, to: Long): String = when (p) {
         0 -> L("Today", "اليوم"); 1 -> L("This week", "هذا الأسبوع"); 2 -> L("This month", "هذا الشهر"); 3 -> L("Last month", "الشهر الماضي")
-        4 -> L("This year", "هذه السنة"); 5 -> L("All time", "كل الفترة"); else -> T.monthYear(fYm)
+        4 -> L("This year", "هذه السنة"); 5 -> L("All time", "كل الفترة"); 7 -> T.date(from) + " – " + T.date(T.addDays(to, -1)); else -> T.monthYear(ym)
     }
 
-    private fun periodRange(): LongRange {
-        val today = T.dayStart(now); val tomorrow = T.addDays(today, 1); val ym = T.ym(now)
-        return when (fPeriod) {
+    private fun periodRange(p: Int, ym: Int, from: Long, to: Long): LongRange {
+        val today = T.dayStart(now); val tomorrow = T.addDays(today, 1); val cur = T.ym(now)
+        return when (p) {
             0 -> today until tomorrow
             1 -> T.weekStart(now) until tomorrow
-            2 -> T.monthStart(ym) until T.monthStart(ym + 1)
-            3 -> T.monthStart(ym - 1) until T.monthStart(ym)
-            4 -> T.monthStart(ym / 12 * 12) until T.monthStart(ym / 12 * 12 + 12)
+            2 -> T.monthStart(cur) until T.monthStart(cur + 1)
+            3 -> T.monthStart(cur - 1) until T.monthStart(cur)
+            4 -> T.monthStart(cur / 12 * 12) until T.monthStart(cur / 12 * 12 + 12)
             5 -> Long.MIN_VALUE until Long.MAX_VALUE
-            else -> T.monthStart(fYm) until T.monthStart(fYm + 1)
+            7 -> from until to
+            else -> T.monthStart(ym) until T.monthStart(ym + 1)
+        }
+    }
+
+    private fun pickDay(titleText: String, done: (Long) -> Unit) {
+        val c = Calendar.getInstance()
+        DatePickerDialog(this, { _, y, m, d -> done(T.dayStart(Calendar.getInstance().apply { set(y, m, d, 12, 0, 0) }.timeInMillis)) },
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply { setTitle(titleText); datePicker.maxDate = System.currentTimeMillis() }.show()
+    }
+
+    /** One of the ready periods, or any two dates. done gets the code and, for two dates, the first day and the day after the last. */
+    private fun choosePeriod(done: (Int, Long, Long) -> Unit) {
+        choose(L("Period", "الفترة"), listOf(L("Today", "اليوم"), L("This week", "هذا الأسبوع"), L("This month", "هذا الشهر"), L("Last month", "الشهر الماضي"), L("This year", "هذه السنة"), L("All time", "كل الفترة"),
+            L("From a date to a date…", "من تاريخ إلى تاريخ…"))) { which ->
+            if (which < 6) done(which, 0L, 0L)
+            else pickDay(L("From", "من تاريخ")) { a -> pickDay(L("To", "إلى تاريخ")) { b -> done(7, Math.min(a, b), T.addDays(Math.max(a, b), 1)) } }
         }
     }
 
     private fun filtered(): List<Tx> {
-        val range = periodRange()
+        val range = periodRange(fPeriod, fYm, fFrom, fTo)
         val q = fText.trim().lowercase(Locale.ROOT)
         return book.txs.filter { t ->
             t.ts in range &&
@@ -383,9 +407,7 @@ class MainActivity : Activity() {
             }, lp(WRAP, WRAP, r = dp(8)))
         }
         val allWord = L("All", "الكل")
-        chip(periodName(), fPeriod != 5) {
-            choose(L("Period", "الفترة"), listOf(L("Today", "اليوم"), L("This week", "هذا الأسبوع"), L("This month", "هذا الشهر"), L("Last month", "الشهر الماضي"), L("This year", "هذه السنة"), L("All time", "كل الفترة"))) { fPeriod = it; render() }
-        }
+        chip(periodName(fPeriod, fYm, fFrom, fTo), fPeriod != 5) { choosePeriod { p, a, b -> fPeriod = p; fFrom = a; fTo = b; render() } }
         val typeNames = listOf(L("Expenses", "المصروفات"), L("Income", "الوارد"), L("Transfers", "التحويلات"))
         chip(if (fType < 0) L("Type", "النوع") else typeNames[fType], fType >= 0) { choose(L("Type", "النوع"), listOf(allWord) + typeNames) { fType = it - 1; render() } }
         chip(if (fParty == 0L) L("Party", "الجهة") else book.party(fParty)?.name ?: "?", fParty != 0L) {
@@ -434,16 +456,25 @@ class MainActivity : Activity() {
 
     private fun stats(col: LinearLayout) {
         val nowYm = T.ym(now)
+        val monthMode = sPeriod == 6
+        col.addView(title(L("Stats", "الإحصاءات")))
         val head = row()
         fun arrow(text: String, step: Int, on: Boolean) = label(text, 24f, if (on) pal.accent else pal.track, true).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
             background = shape(pal.card, dp(14).toFloat())
             if (on) setOnClickListener { statsYm += step; render() }
         }
-        head.addView(arrow(L("‹", "›"), -1, true), lp(dp(44), dp(44)))
-        head.addView(title(T.monthYear(statsYm)).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(0, WRAP, 1f))
-        head.addView(arrow(L("›", "‹"), 1, statsYm < nowYm), lp(dp(44), dp(44)))
-        col.addView(head, lp(MATCH, WRAP))
+        if (monthMode) head.addView(arrow(L("‹", "›"), -1, true), lp(dp(44), dp(44), r = dp(8)))
+        head.addView(pill(periodName(sPeriod, statsYm, sFrom, sTo) + "  ▾", pal.card, pal.ink, 16f).apply {
+            setOnClickListener {
+                choosePeriod { p, a, b ->
+                    when (p) { 2 -> { sPeriod = 6; statsYm = nowYm }; 3 -> { sPeriod = 6; statsYm = nowYm - 1 }; else -> { sPeriod = p; sFrom = a; sTo = b } }
+                    render()
+                }
+            }
+        }, lp(0, WRAP, 1f))
+        if (monthMode) head.addView(arrow(L("›", "‹"), 1, statsYm < nowYm), lp(dp(44), dp(44), l = dp(8)))
+        col.addView(head, lp(MATCH, WRAP, t = dp(12)))
 
         val seg = row().apply { background = shape(pal.card, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         listOf(L("All", "الكل"), L("Personal", "شخصي"), L("Company", "الشركة")).forEachIndexed { i, name ->
@@ -452,17 +483,18 @@ class MainActivity : Activity() {
                 setPadding(dp(8), dp(9), dp(8), dp(9)); setOnClickListener { statsKind = i; render() }
             }, lp(0, WRAP, 1f))
         }
-        col.addView(seg, lp(MATCH, WRAP, t = dp(14)))
+        col.addView(seg, lp(MATCH, WRAP, t = dp(12)))
 
         val pool = book.spends.filter { statsKind == 0 || (statsKind == 1 && !it.tx.company) || (statsKind == 2 && it.tx.company) }
-        val m0 = T.monthStart(statsYm); val m1 = T.monthStart(statsYm + 1)
-        val list = pool.filter { it.tx.ts in m0 until m1 }
+        val range = periodRange(sPeriod, statsYm, sFrom, sTo)
+        val list = pool.filter { it.tx.ts in range }
         val total = list.sumOf { it.amount }
-        val prev = pool.filter { it.tx.ts >= T.monthStart(statsYm - 1) && it.tx.ts < m0 }.sumOf { it.amount }
         val tone = if (statsKind == 2) pal.company else pal.accent
-        val dim = T.daysInMonth(statsYm)
-        val daysSoFar = if (statsYm == nowYm) T.dayOfMonth(now) else dim
-        fun openList(set: () -> Unit) { clearFilter(); fPeriod = 6; fYm = statsYm; fKind = statsKind; set(); go(1) }
+        // the days that the period really covers, up to today
+        val start = T.dayStart(if (range.first == Long.MIN_VALUE) (list.minOfOrNull { it.tx.ts } ?: now) else range.first)
+        val end = T.dayStart(Math.max(start, Math.min(range.last, now)))
+        val days = (((end - start + 43_200_000L) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
+        fun openList(set: () -> Unit) { clearFilter(); fPeriod = sPeriod; fYm = statsYm; fFrom = sFrom; fTo = sTo; fKind = statsKind; set(); go(1) }
 
         val sum = card(pal)
         sum.addView(label(L("Spent", "المصروف"), 13f, pal.soft))
@@ -470,23 +502,75 @@ class MainActivity : Activity() {
         line.addView(label(money(total), 32f, tone, true))
         line.addView(label(CUR, 14f, pal.soft), lp(WRAP, WRAP, l = dp(8), b = dp(5)))
         sum.addView(line, lp(WRAP, WRAP, t = dp(6)))
+        val prev = if (monthMode) pool.filter { it.tx.ts >= T.monthStart(statsYm - 1) && it.tx.ts < T.monthStart(statsYm) }.sumOf { it.amount } else 0L
         val vs = if (prev > 0 && total > 0) {
             val pct = Math.round((total - prev) * 100.0 / prev)
             " · " + (if (pct >= 0) "▲ " else "▼ ") + Math.abs(pct) + "% " + L("vs ", "عن ") + T.monthShort(statsYm - 1)
         } else ""
-        sum.addView(label(money(total / daysSoFar) + L(" a day", " يوميًّا") + vs, 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(8)))
-        val income = book.txs.filter { it.type == INC && it.ts in m0 until m1 }.sumOf { it.amount }
-        if (statsKind != 2 && income > 0) sum.addView(label(L("Income of the month: ", "وارد الشهر: ") + secret(income), 13f, pal.plus, true), lp(WRAP, WRAP, t = dp(6)))
-        col.addView(sum, lp(MATCH, WRAP, t = dp(14)))
+        sum.addView(label(money(total / days) + L(" a day over ", " يوميًّا على مدى ") + days + L(" days", " يومًا") + vs, 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(8)))
+        val income = book.txs.filter { it.type == INC && it.ts in range }.sumOf { it.amount }
+        if (statsKind != 2 && income > 0) sum.addView(label(L("Income of the period: ", "وارد الفترة: ") + secret(income), 13f, pal.plus, true), lp(WRAP, WRAP, t = dp(6)))
+        col.addView(sum, lp(MATCH, WRAP, t = dp(12)))
 
         if (list.isEmpty()) {
-            col.addView(emptyCard(L("Nothing recorded this month.", "لا شيء مسجَّل في هذا الشهر.")), lp(MATCH, WRAP, t = dp(12)))
+            col.addView(emptyCard(L("Nothing recorded in this period.", "لا شيء مسجَّل في هذه الفترة.")), lp(MATCH, WRAP, t = dp(12)))
         } else {
             val byGroup = list.groupBy { it.group }.map { (g, v) -> g to v.sumOf { it.amount } }.sortedByDescending { it.second }
+
+            // the chart: three ways to look at the same period
+            val byDay = days <= 45
+            val values: LongArray; val labels: Array<String>
+            if (byDay) {
+                val index = HashMap<Long, Int>()
+                val ds = (0 until days).map { T.addDays(start, it) }
+                ds.forEachIndexed { i, d -> index[d] = i }
+                values = LongArray(days)
+                list.forEach { sp -> index[T.dayStart(sp.tx.ts)]?.let { values[it] += sp.amount } }
+                labels = Array(days) { T.dayOfMonth(ds[it]).toString() }
+            } else {
+                val last = T.ym(end); val n = (last - T.ym(start) + 1).coerceIn(1, 36); val base = last - n + 1
+                values = LongArray(n)
+                list.forEach { sp -> val i = T.ym(sp.tx.ts) - base; if (i in 0 until n) values[i] += sp.amount }
+                labels = Array(n) { ((base + it) % 12 + 1).toString() + "/" + ((base + it) / 12 % 100) }
+            }
+            val chart = card(pal)
+            val kinds = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+            listOf(L("Bars", "أعمدة"), L("Running total", "خط تراكمي"), L("Shares", "دائرة")).forEachIndexed { i, name ->
+                val on = chartKind == i
+                kinds.addView(pill(name, if (on) tone else 0, if (on) inkOn(tone) else pal.soft, 13.5f).apply {
+                    setPadding(dp(6), dp(8), dp(6), dp(8)); setOnClickListener { chartKind = i; render() }
+                }, lp(0, WRAP, 1f))
+            }
+            chart.addView(kinds, lp(MATCH, WRAP))
+            val top = values.indices.maxByOrNull { values[it] } ?: 0
+            val unit = if (byDay) L("day by day", "يومًا بيوم") else L("month by month", "شهرًا بشهر")
+            when (chartKind) {
+                0 -> {
+                    chart.addView(label(L("Spending, ", "المصروف ") + unit + " · " + L("highest: ", "الأعلى: ") + labels[top] + " (" + money(values[top]) + ")", 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(12)))
+                    chart.addView(bars(values, labels, if (byDay && end == T.dayStart(now)) values.size - 1 else top, tone, h = 140))
+                }
+                1 -> {
+                    var run = 0L
+                    val cum = LongArray(values.size) { run += values[it]; run }
+                    chart.addView(label(L("How the total built up, ", "كيف تراكم المجموع ") + unit, 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(12)))
+                    chart.addView(LineView(this, pal).apply { this.values = cum; this.labels = labels; color = tone }, lp(MATCH, dp(150), t = dp(8)))
+                }
+                else -> {
+                    chart.addView(label(L("Share of each group", "حصة كل تصنيف"), 13f, pal.soft), lp(WRAP, WRAP, t = dp(12)))
+                    chart.addView(DonutView(this, pal).apply {
+                        this.values = LongArray(byGroup.size) { byGroup[it].second }
+                        colors = IntArray(byGroup.size) { book.groupColor(byGroup[it].first) }
+                        center = moneyShort(total); sub = CUR
+                    }, lp(MATCH, dp(190), t = dp(10)))
+                }
+            }
+            col.addView(chart, lp(MATCH, WRAP, t = dp(12)))
+
             val groups = card(pal)
             groups.addView(section(L("By group", "حسب التصنيف")))
             for ((g, v) in byGroup) {
                 val r = row().apply { isClickable = true; setOnClickListener { openList { fGroup = g } } }
+                r.addView(View(this).apply { background = shape(book.groupColor(g), dp(6).toFloat()) }, lp(dp(12), dp(12), r = dp(10)))
                 r.addView(label(book.groupName(g), 15f, pal.ink, true), lp(0, WRAP, 1f))
                 r.addView(label(money(v), 15f, pal.ink, true))
                 r.addView(label(Math.round(v * 100.0 / total).toString() + "%", 13f, pal.soft).apply { textAlignment = View.TEXT_ALIGNMENT_VIEW_END }, lp(dp(42), WRAP))
@@ -495,41 +579,35 @@ class MainActivity : Activity() {
             }
             col.addView(groups, lp(MATCH, WRAP, t = dp(12)))
 
-            val byParty = list.filter { !it.isFee && it.tx.party != 0L }.groupBy { it.tx.party }.map { (p, v) -> p to v.sumOf { it.amount } }.sortedByDescending { it.second }.take(10)
+            val byParty = list.filter { !it.isFee && it.tx.party != 0L }.groupBy { it.tx.party }.map { (p, v) -> p to v.sumOf { it.amount } }.sortedByDescending { it.second }.take(12)
             if (byParty.isNotEmpty()) {
                 val parties = card(pal)
                 parties.addView(section(L("By party", "حسب الجهة")))
                 for ((p, v) in byParty) {
                     val party = book.party(p) ?: continue
                     val r = row().apply { isClickable = true; setOnClickListener { openList { fParty = p } } }
-                    r.addView(View(this).apply { background = shape(book.groupColor(party.group), dp(6).toFloat()) }, lp(dp(12), dp(12), r = dp(10)))
                     r.addView(label(party.name, 15f, pal.ink, true), lp(0, WRAP, 1f))
                     r.addView(label(money(v), 15f, pal.ink, true))
+                    r.addView(label(Math.round(v * 100.0 / total).toString() + "%", 13f, pal.soft).apply { textAlignment = View.TEXT_ALIGNMENT_VIEW_END }, lp(dp(42), WRAP))
                     parties.addView(r, lp(MATCH, WRAP, t = dp(14)))
+                    parties.addView(meter(v.toFloat() / byParty[0].second, book.groupColor(party.group), pal.track), lp(MATCH, WRAP, t = dp(7)))
                 }
                 col.addView(parties, lp(MATCH, WRAP, t = dp(12)))
             }
-
-            val perDay = LongArray(dim)
-            list.forEach { perDay[T.dayOfMonth(it.tx.ts) - 1] += it.amount }
-            val daily = card(pal)
-            daily.addView(section(L("Day by day", "يومًا بيوم")))
-            val top = perDay.indices.maxByOrNull { perDay[it] } ?: 0
-            daily.addView(label(L("Highest: ", "أعلى يوم: ") + (top + 1) + " " + T.monthShort(statsYm) + " · " + money(perDay[top]), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
-            daily.addView(bars(perDay, Array(dim) { (it + 1).toString() }, if (statsYm == nowYm) T.dayOfMonth(now) - 1 else top, tone, if (statsYm == nowYm) T.dayOfMonth(now) else Int.MAX_VALUE))
-            col.addView(daily, lp(MATCH, WRAP, t = dp(12)))
         }
 
-        val six = (5 downTo 0).map { statsYm - it }
-        val months = card(pal)
-        months.addView(section(L("Last 6 months", "آخر 6 أشهر")))
-        val mv = LongArray(6) { i -> pool.filter { it.tx.ts >= T.monthStart(six[i]) && it.tx.ts < T.monthStart(six[i] + 1) }.sumOf { it.amount } }
-        months.addView(bars(mv, Array(6) { if (Lang.ar) (six[it] % 12 + 1).toString() + "/" + (six[it] / 12 % 100) else T.monthShort(six[it]) }, 5, tone, h = 110))
-        val nz = mv.filter { it > 0 }
-        if (nz.size > 1) months.addView(label(L("Monthly average: ", "المعدل الشهري: ") + money(nz.sum() / nz.size), 13f, pal.soft), lp(WRAP, WRAP, t = dp(8)))
-        col.addView(months, lp(MATCH, WRAP, t = dp(12)))
+        if (monthMode) {
+            val six = (5 downTo 0).map { statsYm - it }
+            val months = card(pal)
+            months.addView(section(L("Last 6 months", "آخر 6 أشهر")))
+            val mv = LongArray(6) { i -> pool.filter { it.tx.ts >= T.monthStart(six[i]) && it.tx.ts < T.monthStart(six[i] + 1) }.sumOf { it.amount } }
+            months.addView(bars(mv, Array(6) { if (Lang.ar) (six[it] % 12 + 1).toString() + "/" + (six[it] / 12 % 100) else T.monthShort(six[it]) }, 5, tone, h = 110))
+            val nz = mv.filter { it > 0 }
+            if (nz.size > 1) months.addView(label(L("Monthly average: ", "المعدل الشهري: ") + money(nz.sum() / nz.size), 13f, pal.soft), lp(WRAP, WRAP, t = dp(8)))
+            col.addView(months, lp(MATCH, WRAP, t = dp(12)))
+        }
 
-        col.addView(pill(L("See the movements of this month", "عرض حركات هذا الشهر"), pal.accentSoft, pal.accent, 14f).apply { setOnClickListener { openList { } } }, lp(MATCH, WRAP, t = dp(14)))
+        col.addView(pill(L("See the movements of this period", "عرض حركات هذه الفترة"), pal.accentSoft, pal.accent, 14f).apply { setOnClickListener { openList { } } }, lp(MATCH, WRAP, t = dp(14)))
     }
 
     // ---------- company ----------
@@ -673,10 +751,13 @@ class MainActivity : Activity() {
         // parties
         val parties = card(pal)
         parties.addView(section(L("Parties: who I pay or who pays me", "الجهات: من أدفع لهم أو من يدفعون لي")))
-        for (p in book.parties) manageRow(parties, book.groupColor(p.group), p.name, book.groupName(p.group)) { editParty(p) }
+        for (p in book.parties) manageRow(parties, book.groupColor(p.group), p.name, if (p.dir == 2) L("income", "وارد") else book.groupName(p.group) + if (p.dir == 0) " · " + L("both", "دفع ووارد") else "") { editParty(p) }
         addButton(parties, L("Party", "جهة")) {
             askText(L("New party", "جهة جديدة"), L("Name: Ali, CIE, Netflix…", "الاسم: علي، CIE، Netflix…"), "", false) { name ->
-                if (name.isNotEmpty()) pickGroup(L("Group of ", "تصنيف ") + name) { g -> db.saveParty(0L, name.take(40), g); reload() }
+                if (name.isNotEmpty()) pickDir(name) { dir ->
+                    if (dir == 2) { db.saveParty(0L, name.take(40), book.otherGroup, 2); reload() }
+                    else pickGroup(L("Group of ", "تصنيف ") + name) { g -> db.saveParty(0L, name.take(40), g, dir); reload() }
+                }
             }
         }
         col.addView(parties, lp(MATCH, WRAP, t = dp(12)))
@@ -738,12 +819,20 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dirNames(): List<String> = listOf(L("payments and income", "الدفع والوارد"), L("payments only", "الدفع فقط"), L("income only", "الوارد فقط"))
+
+    /** Is this someone I pay, someone who pays me, or both? */
+    private fun pickDir(name: String, pick: (Int) -> Unit) {
+        choose(name, listOf(L("I pay them (expense)", "أدفع لها (مصروف)"), L("They pay me (income)", "تدفع لي (وارد)"), L("Both", "كلاهما"))) { which -> pick(if (which == 0) 1 else if (which == 1) 2 else 0) }
+    }
+
     private fun editParty(p: Party) {
-        choose(p.name, listOf(L("Rename", "تغيير الاسم"), L("Group: ", "التصنيف: ") + book.groupName(p.group), L("See its movements", "عرض حركاتها"), L("Delete", "حذف"))) { which ->
+        choose(p.name, listOf(L("Rename", "تغيير الاسم"), L("Group: ", "التصنيف: ") + book.groupName(p.group), L("See its movements", "عرض حركاتها"), L("Shows for: ", "تظهر في: ") + dirNames()[p.dir], L("Delete", "حذف"))) { which ->
             when (which) {
-                0 -> askText(L("Rename the party", "تغيير اسم الجهة"), L("Name", "الاسم"), p.name, false) { name -> if (name.isNotEmpty()) { db.saveParty(p.id, name.take(40), p.group); reload() } }
-                1 -> pickGroup(L("Group of ", "تصنيف ") + p.name) { g -> db.saveParty(p.id, p.name, g); reload() }
+                0 -> askText(L("Rename the party", "تغيير اسم الجهة"), L("Name", "الاسم"), p.name, false) { name -> if (name.isNotEmpty()) { db.saveParty(p.id, name.take(40), p.group, p.dir); reload() } }
+                1 -> pickGroup(L("Group of ", "تصنيف ") + p.name) { g -> db.saveParty(p.id, p.name, g, p.dir); reload() }
                 2 -> { clearFilter(); fParty = p.id; fPeriod = 5; go(1) }
+                3 -> pickDir(p.name) { dir -> db.saveParty(p.id, p.name, p.group, dir); reload() }
                 else -> AlertDialog.Builder(this).setTitle(L("Delete ", "حذف ") + p.name + L("?", "؟"))
                     .setMessage(L("Its movements stay, with its name as their note.", "تبقى حركاتها محفوظة ويُكتب اسمها في الملاحظة."))
                     .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.deleteParty(p); reload() }

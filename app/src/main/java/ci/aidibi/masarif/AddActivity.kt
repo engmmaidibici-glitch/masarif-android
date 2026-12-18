@@ -166,10 +166,11 @@ class AddActivity : Activity() {
         fee.visibility = if (type == INC) View.GONE else View.VISIBLE
 
         partyBox.removeAllViews()
+        if (party != 0L && book.partiesFor(type).none { it.id == party }) party = 0L
         if (type != TRF) {
             val add = pill("+ " + L("New", "جديدة"), pal.accentSoft, pal.accent, 13.5f).apply { setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { newParty() } }
             chips(partyBox, if (type == INC) L("From whom", "من أيّ جهة") else L("To whom", "إلى أيّ جهة"),
-                book.partiesByUse.map { Triple(it.id, it.name, book.groupColor(it.group)) }, party, add) { picked ->
+                book.partiesFor(type).map { Triple(it.id, it.name, book.groupColor(it.group)) }, party, add) { picked ->
                 if (party == picked) party = 0L else {
                     party = picked
                     val g = book.party(picked)?.group ?: 0L
@@ -197,16 +198,22 @@ class AddActivity : Activity() {
     }
 
     private fun newParty() {
-        val input = EditText(this).apply { hint = L("Name: Ali, CIE, Netflix…", "الاسم: علي، CIE، Netflix…"); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        val income = type == INC
+        val input = EditText(this).apply { hint = if (income) L("Who pays me: employer, a person…", "من يدفع لي: جهة العمل، شخص…") else L("Name: Ali, CIE, Netflix…", "الاسم: علي، CIE، Netflix…"); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
         val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(input) }
-        AlertDialog.Builder(this).setTitle(L("New party", "جهة جديدة")).setView(box)
-            .setPositiveButton(L("Next", "التالي")) { _, _ ->
+        AlertDialog.Builder(this).setTitle(if (income) L("New source of income", "مصدر وارد جديد") else L("New party", "جهة جديدة")).setView(box)
+            .setPositiveButton(if (income) L("Save", "حفظ") else L("Next", "التالي")) { _, _ ->
                 val name = input.text.toString().trim().take(40)
-                if (name.isNotEmpty()) {
+                if (name.isNotEmpty() && income) {
+                    // A source of income needs no spending group.
+                    party = db.saveParty(0L, name, book.otherGroup, 2)
+                    book = db.book()
+                    draw()
+                } else if (name.isNotEmpty()) {
                     val groups = book.groups.filter { it.id != book.feeGroup }
                     AlertDialog.Builder(this).setTitle(L("Group of ", "تصنيف ") + name)
                         .setItems(groups.map { it.label }.toTypedArray()) { _, which ->
-                            party = db.saveParty(0L, name, groups[which].id)
+                            party = db.saveParty(0L, name, groups[which].id, 1)
                             group = groups[which].id
                             book = db.book()
                             draw()
@@ -250,6 +257,19 @@ class AddActivity : Activity() {
         val f = if (type == INC || fee.text.isBlank()) 0L else (parseAmount(fee.text.toString()) ?: 0L)
         val now = System.currentTimeMillis()
         val old = editing
+        // Nothing leaves an account that does not hold it. What this same movement took before counts as still there.
+        if (type != INC) {
+            val back = if (old != null && old.type != INC && old.acc == acc) old.amount + old.fee else 0L
+            val had = book.balance(acc) + back
+            if (a + f > had) {
+                val name = book.accName(acc)
+                AlertDialog.Builder(this).setTitle(L("Not enough on ", "الرصيد غير كافٍ في ") + name)
+                    .setMessage((if (Session.visible(this)) L("Available: ", "المتوفر: ") + money(Math.max(0L, had)) + " $CUR\n" + L("Needed: ", "المطلوب: ") + money(a + f) + " $CUR\n\n" else "") +
+                        L("Record the income or the transfer that filled this account first, or set its opening balance in Settings.", "سجِّل أولًا الوارد أو التحويل الذي غذّى هذا الحساب، أو حدِّد رصيده الافتتاحي من الإعدادات."))
+                    .setPositiveButton(L("OK", "حسنًا"), null).show()
+                return
+            }
+        }
         val text = note.text.toString().trim().replace(Regex("\\s+"), " ").take(120)
         val isCompany = type == EXP && company
         // An expense that stops being a company expense loses its reimbursement.

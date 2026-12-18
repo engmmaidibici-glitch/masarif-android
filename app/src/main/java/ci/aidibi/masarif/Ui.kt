@@ -150,3 +150,77 @@ class BarsView(ctx: Context, private val pal: Pal) : View(ctx) {
         }
     }
 }
+
+/** A running total: the line climbs with each day (or month) of spending. */
+class LineView(ctx: Context, private val pal: Pal) : View(ctx) {
+    var values: LongArray = LongArray(0)   // already cumulative
+    var labels: Array<String> = emptyArray()
+    var color: Int = pal.accent
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = android.graphics.Path()
+    private val area = android.graphics.Path()
+
+    override fun onDraw(c: Canvas) {
+        val n = values.size
+        if (n == 0 || width == 0) return
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val top = context.dp(10).toFloat()
+        val h = height - context.dp(22) - top
+        val pad = context.dp(8).toFloat()
+        val w = width - 2 * pad
+        val most = Math.max(1L, values.maxOrNull() ?: 1L).toFloat()
+        val xs = FloatArray(n) { i -> val f = if (n == 1) 0.5f else i.toFloat() / (n - 1); if (rtl) width - pad - f * w else pad + f * w }
+        val ys = FloatArray(n) { i -> top + h - values[i] / most * h }
+        line.reset(); area.reset()
+        line.moveTo(xs[0], ys[0]); area.moveTo(xs[0], top + h); area.lineTo(xs[0], ys[0])
+        for (i in 1 until n) { line.lineTo(xs[i], ys[i]); area.lineTo(xs[i], ys[i]) }
+        area.lineTo(xs[n - 1], top + h); area.close()
+        p.style = Paint.Style.FILL; p.color = alpha(color, if (pal.night) 60 else 40)
+        c.drawPath(area, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = context.dp(3).toFloat(); p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND; p.color = color
+        c.drawPath(line, p)
+        p.style = Paint.Style.FILL
+        c.drawCircle(xs[n - 1], ys[n - 1], context.dp(5).toFloat(), p)
+        p.color = pal.soft; p.textSize = context.dp(11).toFloat()
+        val base = height - context.dp(4).toFloat()
+        if (labels.isNotEmpty()) {
+            p.textAlign = if (rtl) Paint.Align.RIGHT else Paint.Align.LEFT
+            c.drawText(labels[0], xs[0], base, p)
+            if (n > 2) { p.textAlign = Paint.Align.CENTER; c.drawText(labels[n / 2], xs[n / 2], base, p) }
+            if (n > 1) { p.textAlign = if (rtl) Paint.Align.LEFT else Paint.Align.RIGHT; c.drawText(labels[n - 1], xs[n - 1], base, p) }
+        }
+    }
+}
+
+/** Shares of a whole: one arc for each group, the total in the middle. */
+class DonutView(ctx: Context, private val pal: Pal) : View(ctx) {
+    var values: LongArray = LongArray(0)
+    var colors: IntArray = IntArray(0)
+    var center: String = ""
+    var sub: String = ""
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = RectF()
+
+    override fun onDraw(c: Canvas) {
+        val total = values.sum()
+        if (total <= 0L || width == 0) return
+        val size = Math.min(width, height).toFloat()
+        val stroke = size * 0.15f
+        val cx = width / 2f; val cy = height / 2f
+        r.set(cx - size / 2 + stroke / 2, cy - size / 2 + stroke / 2, cx + size / 2 - stroke / 2, cy + size / 2 - stroke / 2)
+        p.style = Paint.Style.STROKE; p.strokeWidth = stroke; p.strokeCap = Paint.Cap.BUTT
+        var start = -90f
+        for (i in values.indices) {
+            val sweep = values[i].toFloat() / total * 360f
+            p.color = colors.getOrElse(i) { pal.soft }
+            val gap = if (sweep > 4f && values.size > 1) 1.5f else 0f
+            c.drawArc(r, start + gap, sweep - 2 * gap, false, p)
+            start += sweep
+        }
+        p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER
+        p.color = pal.ink; p.textSize = context.dp(20).toFloat(); p.isFakeBoldText = true
+        c.drawText(center, cx, cy + context.dp(2), p)
+        p.color = pal.soft; p.textSize = context.dp(12).toFloat(); p.isFakeBoldText = false
+        c.drawText(sub, cx, cy + context.dp(22), p)
+    }
+}

@@ -23,7 +23,8 @@ data class Group(val id: Long, val key: String, val name: String, val color: Int
     val label: String get() = if (name.isNotEmpty()) name else Defaults.groupLabel(key)
 }
 
-data class Party(val id: Long, val name: String, val group: Long)
+/** dir: 0 shows for payments and for income, 1 only when I pay, 2 only as a source of income. */
+data class Party(val id: Long, val name: String, val group: Long, val dir: Int = 0)
 
 /** One movement of money. type EXP: paid from acc. INC: received on acc. TRF: moved from acc to toAcc. fee: what the operator took, on top. */
 data class Tx(
@@ -67,6 +68,7 @@ object Defaults {
         Triple("MTN MoMo", "", 0xFFD9A400.toInt()),
         Triple("", "cash", 0xFF6B7B74.toInt()),
     )
+    val sources = listOf("PRESTICOM" to "work")
     val parties = listOf("CIE" to "bills", "Starlink" to "bills", "Netflix" to "bills", "Anthropic" to "bills", "Gemini" to "bills", "Fer" to "other", "Delivery" to "food")
     val palette = intArrayOf(0xFF12803F.toInt(), 0xFF16A9E0.toInt(), 0xFFF07800.toInt(), 0xFFD9A400.toInt(), 0xFF8E5CF7.toInt(), 0xFFE0559A.toInt(), 0xFFE5484D.toInt(), 0xFF0FA3A3.toInt(), 0xFF3D6E8F.toInt(), 0xFF6B7B74.toInt())
 }
@@ -116,6 +118,9 @@ class Book(val accounts: List<Account>, val groups: List<Group>, val parties: Li
         }
         return b
     }
+
+    /** The parties that make sense for this type: nobody is paid by Netflix, and a salary is not paid to an employer. */
+    fun partiesFor(type: Int): List<Party> = partiesByUse.filter { it.dir == 0 || (type == INC && it.dir == 2) || (type == EXP && it.dir == 1) }
 
     /** How often each party was used: the most used come first where one is picked. */
     val partiesByUse: List<Party> by lazy {

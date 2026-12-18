@@ -36,7 +36,7 @@ object Session {
     fun visible(ctx: Context): Boolean = !Prefs.lock(ctx) || open
 }
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 2) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 3) {
 
     companion object {
         @Volatile private var inst: Db? = null
@@ -47,12 +47,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
     private fun schema(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE acc (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL, opening INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE grp (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE party (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, grp INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE party (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, grp INTEGER NOT NULL DEFAULT 0, dir INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE tx (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, created INTEGER NOT NULL, type INTEGER NOT NULL, amount INTEGER NOT NULL, fee INTEGER NOT NULL DEFAULT 0, acc INTEGER NOT NULL, to_acc INTEGER NOT NULL DEFAULT 0, party INTEGER NOT NULL DEFAULT 0, grp INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', company INTEGER NOT NULL DEFAULT 0, reimb INTEGER NOT NULL DEFAULT 0, reimb_ts INTEGER NOT NULL DEFAULT 0, reimb_tx INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX tx_ts ON tx (ts)")
         for (g in Defaults.groups) db.insert("grp", null, ContentValues().apply { put("key", g.key); put("name", ""); put("color", g.color) })
         for ((name, key, color) in Defaults.accounts) db.insert("acc", null, ContentValues().apply { put("key", key); put("name", name); put("color", color) })
-        for ((name, key) in Defaults.parties) db.insert("party", null, ContentValues().apply { put("name", name); put("grp", groupId(db, key)) })
+        for ((name, key) in Defaults.parties) db.insert("party", null, ContentValues().apply { put("name", name); put("grp", groupId(db, key)); put("dir", 1) })
+        for ((name, key) in Defaults.sources) db.insert("party", null, ContentValues().apply { put("name", name); put("grp", groupId(db, key)); put("dir", 2) })
     }
 
     private fun groupId(db: SQLiteDatabase, key: String): Long = db.rawQuery("SELECT id FROM grp WHERE key = ?", arrayOf(key)).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
@@ -75,6 +76,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
                 })
             }
             db.execSQL("DROP TABLE e")
+        } else if (oldVersion < 3) {
+            // Version 3: a party is someone I pay, a source of income, or both. The ones that came with the app are payees.
+            db.execSQL("ALTER TABLE party ADD COLUMN dir INTEGER NOT NULL DEFAULT 0")
+            for ((name, _) in Defaults.parties) db.execSQL("UPDATE party SET dir = 1 WHERE name = ? AND id NOT IN (SELECT party FROM tx WHERE type = 1)", arrayOf<Any>(name))
+            for ((name, key) in Defaults.sources) db.insert("party", null, ContentValues().apply { put("name", name); put("grp", groupId(db, key)); put("dir", 2) })
         }
     }
 
@@ -87,7 +93,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         val accounts = ArrayList<Account>(); val groups = ArrayList<Group>(); val parties = ArrayList<Party>(); val txs = ArrayList<Tx>()
         db.rawQuery("SELECT id, key, name, color, opening FROM acc ORDER BY id", null).use { c -> while (c.moveToNext()) accounts.add(Account(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getLong(4))) }
         db.rawQuery("SELECT id, key, name, color FROM grp ORDER BY id", null).use { c -> while (c.moveToNext()) groups.add(Group(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3))) }
-        db.rawQuery("SELECT id, name, grp FROM party ORDER BY name COLLATE NOCASE", null).use { c -> while (c.moveToNext()) parties.add(Party(c.getLong(0), c.getString(1), c.getLong(2))) }
+        db.rawQuery("SELECT id, name, grp, dir FROM party ORDER BY name COLLATE NOCASE", null).use { c -> while (c.moveToNext()) parties.add(Party(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3))) }
         db.rawQuery("SELECT $TX_COLS FROM tx ORDER BY ts DESC, id DESC", null).use { c -> while (c.moveToNext()) txs.add(readTx(c)) }
         return Book(accounts, groups, parties, txs)
     }
@@ -149,8 +155,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         return if (id == 0L) writableDatabase.insert("grp", null, v) else { writableDatabase.update("grp", v, "id = ?", arrayOf(id.toString())); id }
     }
 
-    fun saveParty(id: Long, name: String, group: Long): Long {
-        val v = ContentValues().apply { put("name", name); put("grp", group) }
+    fun saveParty(id: Long, name: String, group: Long, dir: Int): Long {
+        val v = ContentValues().apply { put("name", name); put("grp", group); put("dir", dir) }
         val db = writableDatabase
         if (id == 0L) return db.insert("party", null, v)
         db.update("party", v, "id = ?", arrayOf(id.toString()))
@@ -170,7 +176,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         val root = JSONObject().put("app", "masarif").put("version", 2)
         root.put("accounts", JSONArray().apply { b.accounts.forEach { put(JSONObject().put("id", it.id).put("key", it.key).put("name", it.name).put("color", it.color).put("opening", it.opening)) } })
         root.put("groups", JSONArray().apply { b.groups.forEach { put(JSONObject().put("id", it.id).put("key", it.key).put("name", it.name).put("color", it.color)) } })
-        root.put("parties", JSONArray().apply { b.parties.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("group", it.group)) } })
+        root.put("parties", JSONArray().apply { b.parties.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("group", it.group).put("dir", it.dir)) } })
         root.put("tx", JSONArray().apply { b.txs.forEach { t ->
             put(JSONObject().put("id", t.id).put("ts", t.ts).put("created", t.created).put("type", t.type).put("amount", t.amount).put("fee", t.fee).put("acc", t.acc).put("toAcc", t.toAcc)
                 .put("party", t.party).put("group", t.group).put("note", t.note).put("company", t.company).put("reimbursed", t.reimbursed).put("reimbTs", t.reimbTs).put("reimbTx", t.reimbTx))
@@ -189,7 +195,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
             db.delete("tx", null, null); db.delete("party", null, null); db.delete("grp", null, null); db.delete("acc", null, null)
             for (i in 0 until accounts.length()) { val o = accounts.getJSONObject(i); db.insert("acc", null, ContentValues().apply { put("id", o.getLong("id")); put("key", o.optString("key")); put("name", o.optString("name")); put("color", o.getInt("color")); put("opening", o.optLong("opening")) }) }
             for (i in 0 until groups.length()) { val o = groups.getJSONObject(i); db.insert("grp", null, ContentValues().apply { put("id", o.getLong("id")); put("key", o.optString("key")); put("name", o.optString("name")); put("color", o.getInt("color")) }) }
-            for (i in 0 until parties.length()) { val o = parties.getJSONObject(i); db.insert("party", null, ContentValues().apply { put("id", o.getLong("id")); put("name", o.getString("name")); put("grp", o.optLong("group")) }) }
+            for (i in 0 until parties.length()) { val o = parties.getJSONObject(i); db.insert("party", null, ContentValues().apply { put("id", o.getLong("id")); put("name", o.getString("name")); put("grp", o.optLong("group")); put("dir", o.optInt("dir")) }) }
             for (i in 0 until txs.length()) {
                 val o = txs.getJSONObject(i)
                 db.insert("tx", null, values(Tx(0, o.getLong("ts"), o.optLong("created", o.getLong("ts")), o.getInt("type"), o.getLong("amount"), o.optLong("fee"), o.getLong("acc"), o.optLong("toAcc"),
