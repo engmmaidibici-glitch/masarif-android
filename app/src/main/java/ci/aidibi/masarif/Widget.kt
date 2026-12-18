@@ -29,15 +29,17 @@ class Widget : AppWidgetProvider() {
         private fun update(ctx: Context, mgr: AppWidgetManager, id: Int) {
             Prefs.load(ctx)
             val now = System.currentTimeMillis()
-            val all = Db.get(ctx).all()
-            val s = Summary(all, now)
+            val book = Db.get(ctx).book()
+            val s = Summary(book, now)
             val budget = Prefs.budget(ctx)
             val rv = RemoteViews(ctx.packageName, if (Lang.ar) R.layout.widget_rtl else R.layout.widget_ltr)
+            val grounds = intArrayOf(R.drawable.widget_bg_0, R.drawable.widget_bg_1, R.drawable.widget_bg_2, R.drawable.widget_bg_3, R.drawable.widget_bg_4, R.drawable.widget_bg_5)
+            rv.setInt(R.id.w_root, "setBackgroundResource", grounds[Prefs.theme(ctx)])
 
             rv.setTextViewText(R.id.w_title, L("My spending · ", "مصروفي · ") + T.monthName(s.ym))
             rv.setTextViewText(R.id.w_total, money(s.month) + " " + CUR)
             rv.setTextViewText(R.id.w_sub, L("Today ", "اليوم ") + moneyShort(s.today) + "  ·  " + L("Week ", "الأسبوع ") + moneyShort(s.week) +
-                if (budget > 0) "  ·  " + (if (s.month > budget) L("over budget", "فوق الميزانية") else Math.round(s.month * 100.0 / budget).toString() + "%") else "")
+                if (budget > 0) "  ·  " + (if (s.month > budget) L("over budget", "تجاوز الميزانية") else Math.round(s.month * 100.0 / budget).toString() + "%") else "")
 
             // What fits: the widget can be resized, so rows come and go with its height.
             val opts = mgr.getAppWidgetOptions(id)
@@ -54,19 +56,20 @@ class Widget : AppWidgetProvider() {
             rv.setViewVisibility(R.id.w_bar, if (barOn) View.VISIBLE else View.GONE)
             if (barOn) rv.setProgressBar(R.id.w_bar, 100, Math.min(100L, s.month * 100 / budget).toInt(), false)
             rv.setViewVisibility(R.id.w_owed, if (owedOn) View.VISIBLE else View.GONE)
-            rv.setTextViewText(R.id.w_owed, "🏢 " + L("Company owes me ", "إلي عند الشركة ") + money(s.owed))
+            rv.setTextViewText(R.id.w_owed, L("The company owes me ", "مستحقّ لي على الشركة ") + money(s.owed))
 
+            // The latest payments. Income never shows here: the home screen is open to anyone who holds the phone.
+            val latest = book.txs.filter { it.type != INC }
             val rowIds = intArrayOf(R.id.w_r1, R.id.w_r2, R.id.w_r3)
             val nameIds = intArrayOf(R.id.w_r1n, R.id.w_r2n, R.id.w_r3n)
             val amountIds = intArrayOf(R.id.w_r1a, R.id.w_r2a, R.id.w_r3a)
             for (i in 0 until 3) {
-                val e = all.getOrNull(i)
-                val on = i < rows && e != null
+                val t = latest.getOrNull(i)
+                val on = i < rows && t != null
                 rv.setViewVisibility(rowIds[i], if (on) View.VISIBLE else View.GONE)
-                if (on && e != null) {
-                    val c = Cats.get(e.cat)
-                    rv.setTextViewText(nameIds[i], c.emoji + " " + e.note.ifEmpty { c.label } + if (e.company) " 🏢" else "")
-                    rv.setTextViewText(amountIds[i], money(e.amount))
+                if (on && t != null) {
+                    rv.setTextViewText(nameIds[i], book.title(t) + if (t.company) " · " + L("Company", "الشركة") else "")
+                    rv.setTextViewText(amountIds[i], money(t.amount))
                 }
             }
 

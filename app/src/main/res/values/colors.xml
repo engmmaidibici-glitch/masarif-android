@@ -11,4 +11,11 @@
     <color name="w_blue">#CFE3FF</color>
     <color name="w_fill">#8FE3B4</color>
     <color name="w_track">#40FFFFFF</color>
+    <color name="w_bg_0">#0B5F3C</color>
+    <color name="w_bg_1">#174A85</color>
+    <color name="w_bg_2">#53308F</color>
+    <color name="w_bg_3">#095F67</color>
+    <color name="w_bg_4">#94450A</color>
+    <color name="w_bg_5">#8F2A55</color>
+    <color name="w_plus">#10231B</color>
 </resources>

@@ -3,17 +3,25 @@ package ci.aidibi.masarif
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
 class MainActivity : Activity() {
     private lateinit var pal: Pal
@@ -21,39 +29,84 @@ class MainActivity : Activity() {
     private lateinit var content: FrameLayout
     private lateinit var nav: LinearLayout
     private lateinit var fab: TextView
+    private lateinit var book: Book
     private var tab = 0
-    private var statsYm = 0
-    private var filter = 0            // 0 all, 1 personal, 2 company
-    private val sel = HashSet<Long>() // ticked on the company screen
-    private var all: List<Expense> = emptyList()
     private var now = 0L
+    private val sel = HashSet<Long>()   // ticked on the company screen
+    private var statsYm = 0
+    private var statsKind = 0           // 0 all, 1 personal, 2 company
+    // the filter of the Movements screen
+    private var fPeriod = 2             // 0 today, 1 week, 2 month, 3 last month, 4 year, 5 all, 6 the month fYm
+    private var fYm = 0
+    private var fType = -1
+    private var fAcc = 0L
+    private var fParty = 0L
+    private var fGroup = 0L
+    private var fKind = 0
+    private var fText = ""
+    private var txBox: LinearLayout? = null
     private var pendingRestore: String? = null
 
-    private companion object { const val REQ_XLSX = 11; const val REQ_BACKUP = 12; const val REQ_RESTORE = 13 }
+    private companion object { const val REQ_XLSX = 11; const val REQ_BACKUP = 12; const val REQ_RESTORE = 13; const val HIDDEN = "••••" }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         Prefs.load(this)
         pal = Pal(this)
         db = Db.get(this)
+        book = db.book()
         tab = b?.getInt("tab") ?: 0
         statsYm = b?.getInt("ym") ?: T.ym(System.currentTimeMillis())
-        filter = b?.getInt("filter") ?: 0
+        fYm = statsYm
         build()
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        out.putInt("tab", tab); out.putInt("ym", statsYm); out.putInt("filter", filter)
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt("tab", tab); out.putInt("ym", statsYm) }
+
+    override fun onResume() {
+        super.onResume()
+        // Balances close again a minute after the app is left.
+        if (Session.open && System.currentTimeMillis() > Session.until) Session.open = false
+        Session.until = Long.MAX_VALUE
+        reload()
     }
 
-    override fun onResume() { super.onResume(); reload() }
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) Session.until = System.currentTimeMillis() + 60_000L
+    }
 
     private fun reload() {
-        all = db.all()
-        sel.retainAll(all.filter { it.company && !it.reimbursed }.map { it.id }.toSet())
+        book = db.book()
+        sel.retainAll(book.txs.filter { it.type == EXP && it.company && !it.reimbursed }.map { it.id }.toSet())
         render()
         Widget.refresh(this)
+    }
+
+    private fun visible(): Boolean = Session.visible(this)
+    private fun secret(v: Long): String = if (visible()) money(v) else HIDDEN
+
+    /** Asks for the fingerprint (or the phone's own lock), then shows balances and income. */
+    private fun unlock(then: (() -> Unit)? = null) {
+        if (visible()) { then?.invoke(); return }
+        fun opened() { Session.open = true; Session.until = Long.MAX_VALUE; render(); then?.invoke() }
+        try {
+            val b = BiometricPrompt.Builder(this).setTitle(L("Show balances", "إظهار الأرصدة")).setSubtitle(L("Confirm that it is you", "أكِّد هويتك"))
+            if (Build.VERSION.SDK_INT >= 30) b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            else { @Suppress("DEPRECATION") b.setDeviceCredentialAllowed(true) }
+            b.build().authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) { opened() }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    // A phone with no screen lock at all cannot protect anything: say so, and open.
+                    if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL || errorCode == BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT) {
+                        toast(L("This phone has no screen lock, so balances cannot be protected.", "لا يوجد قفل شاشة على هذا الهاتف، لذا لا يمكن حماية الأرصدة."))
+                        opened()
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            toast(L("The fingerprint check is not available: ", "التحقق بالبصمة غير متاح: ") + (e.message ?: ""))
+        }
     }
 
     private fun build() {
@@ -71,27 +124,29 @@ class MainActivity : Activity() {
         fab = label("+", 30f, pal.onAccent).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
             background = shape(pal.accent, dp(20).toFloat()); elevation = dp(6).toFloat()
-            contentDescription = L("Add an expense", "ضيف دفعة")
-            setOnClickListener { startActivity(Intent(this@MainActivity, AddActivity::class.java).putExtra("company", tab == 2)) }
+            contentDescription = L("Add a movement", "إضافة حركة")
+            setOnClickListener { startActivity(Intent(this@MainActivity, AddActivity::class.java).putExtra("company", tab == 3)) }
         }
         frame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { marginEnd = dp(18); bottomMargin = dp(18) })
         root.addView(frame, lp(MATCH, 0, 1f))
-        nav = row().apply { setBackgroundColor(pal.card); setPadding(dp(6), dp(6), dp(6), dp(8)) }
+        nav = row().apply { setBackgroundColor(pal.card); setPadding(dp(2), dp(6), dp(2), dp(8)) }
         root.addView(nav, lp(MATCH, WRAP))
         setContentView(root)
     }
 
+    private fun go(t: Int) { tab = t; render() }
+
     private fun renderNav() {
         nav.removeAllViews()
-        val items = listOf("🏠" to L("Home", "الرئيسية"), "📊" to L("Stats", "إحصائيات"), "🏢" to L("Company", "الشركة"), "⚙️" to L("Settings", "إعدادات"))
+        val items = listOf("🏠" to L("Home", "الرئيسية"), "🧾" to L("Movements", "الحركات"), "📊" to L("Stats", "الإحصاءات"), "🏢" to L("Company", "الشركة"), "⚙️" to L("Settings", "الإعدادات"))
         items.forEachIndexed { i, (icon, name) ->
             val on = i == tab
-            val item = column().apply { gravity = Gravity.CENTER_HORIZONTAL; isClickable = true; setOnClickListener { tab = i; render() } }
-            item.addView(label(icon, 18f, pal.ink).apply {
+            val item = column().apply { gravity = Gravity.CENTER_HORIZONTAL; isClickable = true; setOnClickListener { go(i) } }
+            item.addView(label(icon, 17f, pal.ink).apply {
                 gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
                 background = shape(if (on) pal.accentSoft else 0, dp(16).toFloat())
-            }, lp(dp(56), dp(32)))
-            item.addView(label(name, 12f, if (on) pal.accent else pal.soft, on).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(WRAP, WRAP, t = dp(4)))
+            }, lp(dp(52), dp(32)))
+            item.addView(label(name, 11.5f, if (on) pal.accent else pal.soft, on).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(WRAP, WRAP, t = dp(4)))
             nav.addView(item, lp(0, WRAP, 1f))
         }
     }
@@ -99,14 +154,15 @@ class MainActivity : Activity() {
     private fun render() {
         now = System.currentTimeMillis()
         content.removeAllViews()
+        txBox = null
         val col = column().apply { setPadding(dp(16), dp(18), dp(16), dp(96)) }
-        when (tab) { 0 -> home(col); 1 -> stats(col); 2 -> company(col); else -> settings(col) }
+        when (tab) { 0 -> home(col); 1 -> movements(col); 2 -> stats(col); 3 -> company(col); else -> settings(col) }
         // On a wide screen (an unfolded Fold, a tablet, landscape) the column stays readable and centred.
         val wide = resources.displayMetrics.widthPixels > dp(680)
         content.addView(ScrollView(this).apply {
             addView(col, FrameLayout.LayoutParams(if (wide) dp(640) else MATCH, WRAP, Gravity.CENTER_HORIZONTAL))
         }, FrameLayout.LayoutParams(MATCH, MATCH))
-        fab.visibility = if (tab == 3) View.GONE else View.VISIBLE
+        fab.visibility = if (tab == 4) View.GONE else View.VISIBLE
         renderNav()
     }
 
@@ -114,36 +170,43 @@ class MainActivity : Activity() {
 
     private fun title(text: String): TextView = label(text, 22f, pal.ink, true)
     private fun section(text: String): TextView = label(text, 14f, pal.soft, true)
+    private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+    private fun edit(t: Tx) { startActivity(Intent(this, AddActivity::class.java).putExtra("id", t.id)) }
+    private fun listCard(): LinearLayout = card(pal).apply { setPadding(dp(14), dp(6), dp(14), dp(6)) }
 
-    private fun edit(e: Expense) { startActivity(Intent(this, AddActivity::class.java).putExtra("id", e.id)) }
-
-    /** One expense: its category tile, what it was over category and day, the amount at the end. check: a tick box before it. */
-    private fun expRow(e: Expense, check: Boolean? = null, metaText: String? = null, onClick: () -> Unit): LinearLayout {
-        val cat = Cats.get(e.cat)
+    /** One movement: a tile in its group's colour, what it was over where and when, the amount at the end. check: a tick box before it. */
+    private fun txRow(t: Tx, check: Boolean? = null, metaText: String? = null, onClick: () -> Unit): LinearLayout {
+        val name = book.title(t)
+        val tone = when (t.type) { INC -> pal.plus; TRF -> pal.company; else -> book.groupColor(t.group) }
         val r = row().apply { setPadding(0, dp(9), 0, dp(9)); isClickable = true; setOnClickListener { onClick() } }
         if (check != null) r.addView(label(if (check) "✓" else "", 14f, pal.onAccent, true).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
             background = if (check) shape(pal.company, dp(8).toFloat()) else shape(0, dp(8).toFloat(), pal.soft, dp(2))
-            contentDescription = if (check) L("Ticked", "معلّم") else L("Not ticked", "مش معلّم")
+            contentDescription = if (check) L("Ticked", "محدَّد") else L("Not ticked", "غير محدَّد")
         }, lp(dp(26), dp(26), r = dp(12)))
-        r.addView(label(cat.emoji, 18f, pal.ink).apply {
+        val mark = when (t.type) { INC -> "+"; TRF -> "⇄"; else -> name.take(1).uppercase(Locale.ROOT) }
+        r.addView(label(mark, 17f, if (pal.night) pal.ink else tone, true).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-            background = shape(alpha(cat.color, if (pal.night) 70 else 40), dp(14).toFloat())
+            background = shape(alpha(tone, if (pal.night) 80 else 40), dp(14).toFloat())
         }, lp(dp(42), dp(42), r = dp(12)))
         val mid = column()
-        mid.addView(label(e.note.ifEmpty { cat.label }, 15f, pal.ink, true))
-        val meta = metaText ?: (cat.label + " · " + T.nice(e.ts, now) + if (e.company) " · " + L("Company", "شركة") else "")
-        mid.addView(label(meta, 12.5f, if (e.company && metaText == null) pal.company else pal.soft), lp(WRAP, WRAP, t = dp(5)))
+        mid.addView(label(name, 15f, pal.ink, true))
+        val meta = metaText ?: when (t.type) {
+            EXP -> book.groupName(t.group) + " · " + book.accName(t.acc)
+            INC -> book.accName(t.acc)
+            else -> if (t.fee > 0) L("Fee ", "الرسوم ") + money(t.fee) else L("Between my accounts", "بين حساباتي")
+        } + " · " + T.nice(t.ts, now) + (if (t.company) " · " + L("Company", "الشركة") else "") + (if (t.type != TRF && t.party != 0L && t.note.isNotEmpty()) " · " + t.note else "")
+        mid.addView(label(meta, 12.5f, pal.soft), lp(WRAP, WRAP, t = dp(5)))
         r.addView(mid, lp(0, WRAP, 1f))
-        r.addView(label(money(e.amount), 15f, if (e.company) pal.company else pal.ink, true), lp(WRAP, WRAP, l = dp(10)))
+        val amount = when (t.type) { INC -> "+ " + secret(t.amount); TRF -> money(t.amount); else -> "− " + money(t.amount + t.fee) }
+        r.addView(label(amount, 15f, when { t.type == INC -> pal.plus; t.type == TRF -> pal.soft; t.company -> pal.company; else -> pal.ink }, true), lp(WRAP, WRAP, l = dp(10)))
         return r
     }
 
-    private fun emptyCard(icon: String, text: String): LinearLayout = card(pal).apply {
+    private fun emptyCard(text: String): LinearLayout = card(pal).apply {
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(dp(16), dp(28), dp(16), dp(28))
-        addView(label(icon, 34f, pal.ink).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER })
-        addView(label(text, 15f, pal.soft, false, 3).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(WRAP, WRAP, t = dp(10)))
+        addView(label(text, 15f, pal.soft, false, 4).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER })
     }
 
     private fun stat(name: String, value: String, color: Int = pal.ink): LinearLayout = card(pal).apply {
@@ -155,64 +218,216 @@ class MainActivity : Activity() {
     private fun bars(values: LongArray, labels: Array<String>, highlight: Int, color: Int = pal.accent, future: Int = Int.MAX_VALUE, h: Int = 120): BarsView =
         BarsView(this, pal).apply { this.values = values; this.labels = labels; this.highlight = highlight; this.color = color; this.future = future; layoutParams = lp(MATCH, dp(h), t = dp(12)) }
 
+    private fun askText(titleText: String, hintText: String, initial: String, number: Boolean, ok: (String) -> Unit) {
+        val input = EditText(this).apply {
+            inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            hint = hintText; setText(initial); setSelection(text.length)
+        }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(input) }
+        AlertDialog.Builder(this).setTitle(titleText).setView(box)
+            .setPositiveButton(L("Save", "حفظ")) { _, _ -> ok(input.text.toString().trim()) }
+            .setNegativeButton(L("Cancel", "إلغاء"), null).show()
+    }
+
+    private fun choose(titleText: String, names: List<String>, pick: (Int) -> Unit) {
+        AlertDialog.Builder(this).setTitle(titleText).setItems(names.toTypedArray()) { _, which -> pick(which) }.show()
+    }
+
     // ---------- home ----------
 
     private fun home(col: LinearLayout) {
-        val s = Summary(all, now)
+        val s = Summary(book, now)
         val budget = Prefs.budget(this)
 
+        val top = row()
+        top.addView(label("Masarif", 20f, pal.ink, true), lp(0, WRAP, 1f))
+        top.addView(label("by Aidibi", 13f, pal.soft))
+        col.addView(top, lp(MATCH, WRAP, l = dp(4), r = dp(4), b = dp(12)))
+
         val hero = card(pal, pal.hero).apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
-        hero.addView(label(L("My spending in ", "مصروفي بشهر ") + T.monthName(s.ym), 14f, pal.onHeroSoft))
+        hero.addView(label(L("My spending in ", "مصروفي في ") + T.monthName(s.ym), 14f, pal.onHeroSoft))
         val line = row().apply { gravity = Gravity.BOTTOM }
         line.addView(label(money(s.month), 40f, pal.onHero, true))
         line.addView(label(CUR, 15f, pal.onHeroSoft), lp(WRAP, WRAP, l = dp(8), b = dp(6)))
         hero.addView(line, lp(WRAP, WRAP, t = dp(8)))
         if (budget > 0) {
             val share = s.month.toFloat() / budget
-            val tone = (if (share >= 1f) 0xFFFF9B8F else if (share >= 0.8f) 0xFFFFC76B else 0xFF8FE3B4).toInt()
-            hero.addView(meter(share, tone, alpha(0xFFFFFFFF.toInt(), 46), 10), lp(MATCH, WRAP, t = dp(16)))
-            val text = if (s.month > budget) L("Over the budget by ", "فوق الميزانية بـ ") + money(s.month - budget)
-            else money(budget - s.month) + L(" left of ", " باقي من ") + money(budget) + " · " + Math.round(share * 100) + "%"
+            val tone = (if (share >= 1f) 0xFFFF9B8F else if (share >= 0.8f) 0xFFFFC76B else 0xFFFFFFFF).toInt()
+            hero.addView(meter(share, tone, alpha(0xFFFFFFFF.toInt(), 56), 10), lp(MATCH, WRAP, t = dp(16)))
+            val text = if (s.month > budget) L("Over the budget by ", "تجاوز الميزانية بمقدار ") + money(s.month - budget)
+            else money(budget - s.month) + L(" left of ", " متبقٍّ من ") + money(budget) + " · " + Math.round(share * 100) + "%"
             hero.addView(label(text, 13f, if (share >= 0.8f) tone else pal.onHeroSoft, share >= 0.8f), lp(WRAP, WRAP, t = dp(8)))
         } else {
-            hero.addView(label(L("Set a monthly budget ›", "حدّد ميزانية شهرية ‹"), 13f, pal.onHeroSoft).apply { setOnClickListener { askBudget() } }, lp(WRAP, WRAP, t = dp(12)))
+            hero.addView(label(L("Set a monthly budget ›", "حدِّد ميزانية شهرية ‹"), 13f, pal.onHeroSoft).apply { setOnClickListener { askBudget() } }, lp(WRAP, WRAP, t = dp(12)))
         }
         col.addView(hero, lp(MATCH, WRAP))
 
         val stats = row()
         stats.addView(stat(L("Today", "اليوم"), money(s.today)), lp(0, WRAP, 1f))
-        stats.addView(stat(L("This week", "هالأسبوع"), money(s.week)), lp(0, WRAP, 1f, l = dp(10)))
-        stats.addView(stat(L("Per day", "معدّل اليوم"), money(s.perDay)), lp(0, WRAP, 1f, l = dp(10)))
+        stats.addView(stat(L("This week", "هذا الأسبوع"), money(s.week)), lp(0, WRAP, 1f, l = dp(10)))
+        stats.addView(stat(L("Per day", "المعدل اليومي"), money(s.perDay)), lp(0, WRAP, 1f, l = dp(10)))
         col.addView(stats, lp(MATCH, WRAP, t = dp(12)))
 
-        if (all.any { it.company }) {
-            val c = card(pal, pal.companySoft).apply { isClickable = true; setOnClickListener { tab = 2; render() } }
-            val top = row()
-            top.addView(label("🏢  " + L("The company owes me", "إلي عند الشركة"), 14f, pal.company, true), lp(0, WRAP, 1f))
-            top.addView(label(L("›", "‹"), 20f, pal.company, true))
-            c.addView(top)
+        // my accounts: balances stay hidden until the fingerprint opens them
+        val accounts = card(pal)
+        val head = row()
+        head.addView(section(L("My accounts", "حساباتي")), lp(0, WRAP, 1f))
+        if (Prefs.lock(this)) head.addView(pill(if (visible()) L("Hide", "إخفاء") else "🔒 " + L("Show", "إظهار"), pal.accentSoft, pal.accent, 13f).apply {
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setOnClickListener { if (visible()) { Session.open = false; render() } else unlock() }
+        })
+        accounts.addView(head)
+        var sum = 0L
+        for (a in book.accounts) {
+            val bal = book.balance(a.id); sum += bal
+            val r = row().apply { setPadding(0, dp(10), 0, dp(2)); isClickable = true; setOnClickListener { clearFilter(); fAcc = a.id; fPeriod = 5; go(1) } }
+            r.addView(View(this).apply { background = shape(a.color, dp(6).toFloat()) }, lp(dp(12), dp(12), r = dp(10)))
+            r.addView(label(a.label, 15f, pal.ink, true), lp(0, WRAP, 1f))
+            r.addView(label(secret(bal), 15f, if (visible() && bal < 0) pal.danger else pal.ink, true))
+            accounts.addView(r)
+        }
+        val tot = row().apply { setPadding(0, dp(12), 0, 0) }
+        tot.addView(label(L("Total", "المجموع"), 13f, pal.soft), lp(0, WRAP, 1f))
+        tot.addView(label(secret(sum) + " " + CUR, 15f, pal.accent, true))
+        accounts.addView(tot)
+        col.addView(accounts, lp(MATCH, WRAP, t = dp(12)))
+
+        if (book.txs.any { it.type == EXP && it.company }) {
+            val c = card(pal, pal.companySoft).apply { isClickable = true; setOnClickListener { go(3) } }
+            val ct = row()
+            ct.addView(label(L("The company owes me", "مستحقّ لي على الشركة"), 14f, pal.company, true), lp(0, WRAP, 1f))
+            ct.addView(label(L("›", "‹"), 20f, pal.company, true))
+            c.addView(ct)
             c.addView(label(money(s.owed) + " " + CUR, 24f, pal.company, true), lp(WRAP, WRAP, t = dp(8)))
-            c.addView(label(if (s.owedList.isEmpty()) L("All paid back", "كلو انقبض") else s.owedList.size.toString() + L(" payments waiting", " دفعة ناطرة"), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
+            c.addView(label(if (s.owedList.isEmpty()) L("All paid back", "تم استرداد الكل") else s.owedList.size.toString() + L(" payments waiting", " دفعة بانتظار الاسترداد"), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
             col.addView(c, lp(MATCH, WRAP, t = dp(12)))
         }
 
         val day0 = T.dayStart(now)
         val days = (13 downTo 0).map { T.addDays(day0, -it) }
-        val per = all.filter { !it.company && it.ts >= days[0] }.groupBy { T.dayStart(it.ts) }.mapValues { (_, v) -> v.sumOf { it.amount } }
+        val per = book.personal.filter { it.tx.ts >= days[0] }.groupBy { T.dayStart(it.tx.ts) }.mapValues { (_, v) -> v.sumOf { it.amount } }
         val chart = card(pal)
-        chart.addView(section(L("Last 14 days", "آخر 14 يوم")))
+        chart.addView(section(L("Last 14 days", "آخر 14 يومًا")))
         chart.addView(bars(LongArray(14) { per[days[it]] ?: 0L }, Array(14) { T.dayOfMonth(days[it]).toString() }, 13))
         col.addView(chart, lp(MATCH, WRAP, t = dp(12)))
 
-        col.addView(section(L("Latest", "آخر الدفعات")), lp(WRAP, WRAP, l = dp(4), t = dp(22), b = dp(8)))
-        if (all.isEmpty()) {
-            col.addView(emptyCard("🧾", L("No expenses yet.\nTap + and type the amount and what it was.", "ما في مصاريف بعد.\nاكبس + واكتب المبلغ وشو دفعت.")), lp(MATCH, WRAP))
+        col.addView(section(L("Latest", "آخر الحركات")), lp(WRAP, WRAP, l = dp(4), t = dp(22), b = dp(8)))
+        if (book.txs.isEmpty()) {
+            col.addView(emptyCard(L("Nothing yet.\nTap + and type the amount, then choose who it went to.", "لا توجد حركات بعد.\nاضغط + واكتب المبلغ ثم اختر الجهة.")), lp(MATCH, WRAP))
         } else {
-            val list = card(pal).apply { setPadding(dp(14), dp(6), dp(14), dp(6)) }
-            all.take(15).forEach { e -> list.addView(expRow(e) { edit(e) }) }
+            val list = listCard()
+            book.txs.take(12).forEach { t -> list.addView(txRow(t) { edit(t) }) }
             col.addView(list, lp(MATCH, WRAP))
-            if (all.size > 15) col.addView(label(L("See every month in Stats ›", "كل الأشهر بالإحصائيات ‹"), 13f, pal.accent, true).apply { setOnClickListener { tab = 1; render() } }, lp(WRAP, WRAP, l = dp(4), t = dp(12)))
+            if (book.txs.size > 12) col.addView(label(L("All movements ›", "كل الحركات ‹"), 13f, pal.accent, true).apply { setOnClickListener { clearFilter(); fPeriod = 5; go(1) } }, lp(WRAP, WRAP, l = dp(4), t = dp(12)))
         }
+    }
+
+    // ---------- movements, with the filter ----------
+
+    private fun clearFilter() { fPeriod = 2; fType = -1; fAcc = 0L; fParty = 0L; fGroup = 0L; fKind = 0; fText = "" }
+
+    private fun periodName(): String = when (fPeriod) {
+        0 -> L("Today", "اليوم"); 1 -> L("This week", "هذا الأسبوع"); 2 -> L("This month", "هذا الشهر"); 3 -> L("Last month", "الشهر الماضي")
+        4 -> L("This year", "هذه السنة"); 5 -> L("All time", "كل الفترة"); else -> T.monthYear(fYm)
+    }
+
+    private fun periodRange(): LongRange {
+        val today = T.dayStart(now); val tomorrow = T.addDays(today, 1); val ym = T.ym(now)
+        return when (fPeriod) {
+            0 -> today until tomorrow
+            1 -> T.weekStart(now) until tomorrow
+            2 -> T.monthStart(ym) until T.monthStart(ym + 1)
+            3 -> T.monthStart(ym - 1) until T.monthStart(ym)
+            4 -> T.monthStart(ym / 12 * 12) until T.monthStart(ym / 12 * 12 + 12)
+            5 -> Long.MIN_VALUE until Long.MAX_VALUE
+            else -> T.monthStart(fYm) until T.monthStart(fYm + 1)
+        }
+    }
+
+    private fun filtered(): List<Tx> {
+        val range = periodRange()
+        val q = fText.trim().lowercase(Locale.ROOT)
+        return book.txs.filter { t ->
+            t.ts in range &&
+                (fType < 0 || t.type == fType) &&
+                (fAcc == 0L || t.acc == fAcc || t.toAcc == fAcc) &&
+                (fParty == 0L || t.party == fParty) &&
+                (fGroup == 0L || (t.type == EXP && t.group == fGroup) || (fGroup == book.feeGroup && t.fee > 0)) &&
+                (fKind == 0 || (fKind == 1 && !t.company && t.type != TRF) || (fKind == 2 && t.company)) &&
+                (q.isEmpty() || book.title(t).lowercase(Locale.ROOT).contains(q) || t.note.lowercase(Locale.ROOT).contains(q))
+        }
+    }
+
+    private fun movements(col: LinearLayout) {
+        col.addView(title(L("Movements", "الحركات")))
+
+        val search = EditText(this).apply {
+            hint = L("Search a name or a note", "ابحث عن اسم أو ملاحظة")
+            setText(fText); setSingleLine(true)
+            setTextColor(pal.ink); setHintTextColor(alpha(pal.soft, 150)); textSize = 15f
+            background = shape(pal.card, dp(16).toFloat())
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) { fText = s?.toString() ?: ""; fillMovements() }
+            })
+        }
+        col.addView(search, lp(MATCH, WRAP, t = dp(12)))
+
+        val chipsRow = row()
+        fun chip(text: String, on: Boolean, click: () -> Unit) {
+            chipsRow.addView(pill(text + "  ▾", if (on) pal.accent else pal.card, if (on) pal.onAccent else pal.ink, 13.5f).apply {
+                setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { click() }
+            }, lp(WRAP, WRAP, r = dp(8)))
+        }
+        val allWord = L("All", "الكل")
+        chip(periodName(), fPeriod != 5) {
+            choose(L("Period", "الفترة"), listOf(L("Today", "اليوم"), L("This week", "هذا الأسبوع"), L("This month", "هذا الشهر"), L("Last month", "الشهر الماضي"), L("This year", "هذه السنة"), L("All time", "كل الفترة"))) { fPeriod = it; render() }
+        }
+        val typeNames = listOf(L("Expenses", "المصروفات"), L("Income", "الوارد"), L("Transfers", "التحويلات"))
+        chip(if (fType < 0) L("Type", "النوع") else typeNames[fType], fType >= 0) { choose(L("Type", "النوع"), listOf(allWord) + typeNames) { fType = it - 1; render() } }
+        chip(if (fParty == 0L) L("Party", "الجهة") else book.party(fParty)?.name ?: "?", fParty != 0L) {
+            val ps = book.partiesByUse
+            choose(L("Party", "الجهة"), listOf(allWord) + ps.map { it.name }) { fParty = if (it == 0) 0L else ps[it - 1].id; render() }
+        }
+        chip(if (fAcc == 0L) L("Account", "الحساب") else book.accName(fAcc), fAcc != 0L) {
+            choose(L("Account", "الحساب"), listOf(allWord) + book.accounts.map { it.label }) { fAcc = if (it == 0) 0L else book.accounts[it - 1].id; render() }
+        }
+        chip(if (fGroup == 0L) L("Group", "التصنيف") else book.groupName(fGroup), fGroup != 0L) {
+            choose(L("Group", "التصنيف"), listOf(allWord) + book.groups.map { it.label }) { fGroup = if (it == 0) 0L else book.groups[it - 1].id; render() }
+        }
+        val kindNames = listOf(L("Personal", "شخصي"), L("Company", "الشركة"))
+        chip(if (fKind == 0) L("Personal / Company", "شخصي / الشركة") else kindNames[fKind - 1], fKind != 0) { choose(L("Personal / Company", "شخصي / الشركة"), listOf(allWord) + kindNames) { fKind = it; render() } }
+        if (fType >= 0 || fAcc != 0L || fParty != 0L || fGroup != 0L || fKind != 0 || fPeriod != 2 || fText.isNotEmpty()) {
+            chipsRow.addView(pill("✕ " + L("Clear", "مسح"), 0, pal.danger, 13.5f, pal.danger).apply { setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { clearFilter(); render() } })
+        }
+        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chipsRow) }, lp(MATCH, WRAP, t = dp(10)))
+
+        val box = column()
+        txBox = box
+        col.addView(box, lp(MATCH, WRAP))
+        fillMovements()
+    }
+
+    /** The sums and the rows under the filter. Called alone while the person types in the search box, so the box keeps its focus. */
+    private fun fillMovements() {
+        val box = txBox ?: return
+        box.removeAllViews()
+        val list = filtered()
+        val spent = list.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (it.type != INC) it.fee else 0L) }
+        val received = list.filter { it.type == INC }.sumOf { it.amount }
+        val sum = row()
+        sum.addView(stat(L("Paid", "المدفوع"), money(spent)), lp(0, WRAP, 1f))
+        sum.addView(stat(L("Received", "الوارد"), secret(received), pal.plus), lp(0, WRAP, 1f, l = dp(10)))
+        sum.addView(stat(L("Movements", "الحركات"), list.size.toString()), lp(0, WRAP, 1f, l = dp(10)))
+        box.addView(sum, lp(MATCH, WRAP, t = dp(12)))
+        if (list.isEmpty()) { box.addView(emptyCard(L("No movement matches this filter.", "لا توجد حركات تطابق هذا الفلتر.")), lp(MATCH, WRAP, t = dp(12))); return }
+        val rows = listCard()
+        list.take(300).forEach { t -> rows.addView(txRow(t) { edit(t) }) }
+        box.addView(rows, lp(MATCH, WRAP, t = dp(12)))
+        if (list.size > 300) box.addView(label(L("Showing the latest 300. Narrow the filter to see the rest.", "تُعرض آخر 300 حركة. ضيِّق الفلتر لرؤية البقية."), 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, l = dp(4), t = dp(8)))
     }
 
     // ---------- stats ----------
@@ -231,26 +446,26 @@ class MainActivity : Activity() {
         col.addView(head, lp(MATCH, WRAP))
 
         val seg = row().apply { background = shape(pal.card, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
-        listOf(L("All", "الكل"), L("Personal", "شخصي"), L("Company", "شركة")).forEachIndexed { i, name ->
-            val on = filter == i
+        listOf(L("All", "الكل"), L("Personal", "شخصي"), L("Company", "الشركة")).forEachIndexed { i, name ->
+            val on = statsKind == i
             seg.addView(pill(name, if (on) (if (i == 2) pal.company else pal.accent) else 0, if (on) pal.onAccent else pal.soft, 14f).apply {
-                setPadding(dp(8), dp(9), dp(8), dp(9)); setOnClickListener { filter = i; render() }
+                setPadding(dp(8), dp(9), dp(8), dp(9)); setOnClickListener { statsKind = i; render() }
             }, lp(0, WRAP, 1f))
         }
         col.addView(seg, lp(MATCH, WRAP, t = dp(14)))
 
-        fun keep(e: Expense) = filter == 0 || (filter == 1 && !e.company) || (filter == 2 && e.company)
-        val pool = all.filter { keep(it) }
+        val pool = book.spends.filter { statsKind == 0 || (statsKind == 1 && !it.tx.company) || (statsKind == 2 && it.tx.company) }
         val m0 = T.monthStart(statsYm); val m1 = T.monthStart(statsYm + 1)
-        val list = pool.filter { it.ts in m0 until m1 }
+        val list = pool.filter { it.tx.ts in m0 until m1 }
         val total = list.sumOf { it.amount }
-        val prev = pool.filter { it.ts >= T.monthStart(statsYm - 1) && it.ts < m0 }.sumOf { it.amount }
-        val tone = if (filter == 2) pal.company else pal.accent
+        val prev = pool.filter { it.tx.ts >= T.monthStart(statsYm - 1) && it.tx.ts < m0 }.sumOf { it.amount }
+        val tone = if (statsKind == 2) pal.company else pal.accent
         val dim = T.daysInMonth(statsYm)
         val daysSoFar = if (statsYm == nowYm) T.dayOfMonth(now) else dim
+        fun openList(set: () -> Unit) { clearFilter(); fPeriod = 6; fYm = statsYm; fKind = statsKind; set(); go(1) }
 
         val sum = card(pal)
-        sum.addView(label(L("Total", "المجموع"), 13f, pal.soft))
+        sum.addView(label(L("Spent", "المصروف"), 13f, pal.soft))
         val line = row().apply { gravity = Gravity.BOTTOM }
         line.addView(label(money(total), 32f, tone, true))
         line.addView(label(CUR, 14f, pal.soft), lp(WRAP, WRAP, l = dp(8), b = dp(5)))
@@ -259,29 +474,46 @@ class MainActivity : Activity() {
             val pct = Math.round((total - prev) * 100.0 / prev)
             " · " + (if (pct >= 0) "▲ " else "▼ ") + Math.abs(pct) + "% " + L("vs ", "عن ") + T.monthShort(statsYm - 1)
         } else ""
-        sum.addView(label(list.size.toString() + L(" payments", " دفعة") + " · " + money(total / daysSoFar) + L(" a day", " باليوم") + vs, 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(8)))
+        sum.addView(label(money(total / daysSoFar) + L(" a day", " يوميًّا") + vs, 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(8)))
+        val income = book.txs.filter { it.type == INC && it.ts in m0 until m1 }.sumOf { it.amount }
+        if (statsKind != 2 && income > 0) sum.addView(label(L("Income of the month: ", "وارد الشهر: ") + secret(income), 13f, pal.plus, true), lp(WRAP, WRAP, t = dp(6)))
         col.addView(sum, lp(MATCH, WRAP, t = dp(14)))
 
         if (list.isEmpty()) {
-            col.addView(emptyCard("📭", L("Nothing recorded this month.", "ما في شي مسجّل بهالشهر.")), lp(MATCH, WRAP, t = dp(12)))
+            col.addView(emptyCard(L("Nothing recorded this month.", "لا شيء مسجَّل في هذا الشهر.")), lp(MATCH, WRAP, t = dp(12)))
         } else {
-            val byCat = Cats.all.map { c -> c to list.filter { it.cat == c.key }.sumOf { it.amount } }.filter { it.second > 0 }.sortedByDescending { it.second }
-            val cats = card(pal)
-            cats.addView(section(L("By category", "حسب التصنيف")))
-            for ((c, v) in byCat) {
-                val r = row()
-                r.addView(label(c.emoji + "  " + c.label, 15f, pal.ink, true), lp(0, WRAP, 1f))
+            val byGroup = list.groupBy { it.group }.map { (g, v) -> g to v.sumOf { it.amount } }.sortedByDescending { it.second }
+            val groups = card(pal)
+            groups.addView(section(L("By group", "حسب التصنيف")))
+            for ((g, v) in byGroup) {
+                val r = row().apply { isClickable = true; setOnClickListener { openList { fGroup = g } } }
+                r.addView(label(book.groupName(g), 15f, pal.ink, true), lp(0, WRAP, 1f))
                 r.addView(label(money(v), 15f, pal.ink, true))
                 r.addView(label(Math.round(v * 100.0 / total).toString() + "%", 13f, pal.soft).apply { textAlignment = View.TEXT_ALIGNMENT_VIEW_END }, lp(dp(42), WRAP))
-                cats.addView(r, lp(MATCH, WRAP, t = dp(14)))
-                cats.addView(meter(v.toFloat() / byCat[0].second, c.color, pal.track), lp(MATCH, WRAP, t = dp(7)))
+                groups.addView(r, lp(MATCH, WRAP, t = dp(14)))
+                groups.addView(meter(v.toFloat() / byGroup[0].second, book.groupColor(g), pal.track), lp(MATCH, WRAP, t = dp(7)))
             }
-            col.addView(cats, lp(MATCH, WRAP, t = dp(12)))
+            col.addView(groups, lp(MATCH, WRAP, t = dp(12)))
+
+            val byParty = list.filter { !it.isFee && it.tx.party != 0L }.groupBy { it.tx.party }.map { (p, v) -> p to v.sumOf { it.amount } }.sortedByDescending { it.second }.take(10)
+            if (byParty.isNotEmpty()) {
+                val parties = card(pal)
+                parties.addView(section(L("By party", "حسب الجهة")))
+                for ((p, v) in byParty) {
+                    val party = book.party(p) ?: continue
+                    val r = row().apply { isClickable = true; setOnClickListener { openList { fParty = p } } }
+                    r.addView(View(this).apply { background = shape(book.groupColor(party.group), dp(6).toFloat()) }, lp(dp(12), dp(12), r = dp(10)))
+                    r.addView(label(party.name, 15f, pal.ink, true), lp(0, WRAP, 1f))
+                    r.addView(label(money(v), 15f, pal.ink, true))
+                    parties.addView(r, lp(MATCH, WRAP, t = dp(14)))
+                }
+                col.addView(parties, lp(MATCH, WRAP, t = dp(12)))
+            }
 
             val perDay = LongArray(dim)
-            list.forEach { perDay[T.dayOfMonth(it.ts) - 1] += it.amount }
+            list.forEach { perDay[T.dayOfMonth(it.tx.ts) - 1] += it.amount }
             val daily = card(pal)
-            daily.addView(section(L("Day by day", "يوم بيوم")))
+            daily.addView(section(L("Day by day", "يومًا بيوم")))
             val top = perDay.indices.maxByOrNull { perDay[it] } ?: 0
             daily.addView(label(L("Highest: ", "أعلى يوم: ") + (top + 1) + " " + T.monthShort(statsYm) + " · " + money(perDay[top]), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
             daily.addView(bars(perDay, Array(dim) { (it + 1).toString() }, if (statsYm == nowYm) T.dayOfMonth(now) - 1 else top, tone, if (statsYm == nowYm) T.dayOfMonth(now) else Int.MAX_VALUE))
@@ -291,78 +523,72 @@ class MainActivity : Activity() {
         val six = (5 downTo 0).map { statsYm - it }
         val months = card(pal)
         months.addView(section(L("Last 6 months", "آخر 6 أشهر")))
-        val mv = LongArray(6) { i -> pool.filter { it.ts >= T.monthStart(six[i]) && it.ts < T.monthStart(six[i] + 1) }.sumOf { it.amount } }
+        val mv = LongArray(6) { i -> pool.filter { it.tx.ts >= T.monthStart(six[i]) && it.tx.ts < T.monthStart(six[i] + 1) }.sumOf { it.amount } }
         months.addView(bars(mv, Array(6) { if (Lang.ar) (six[it] % 12 + 1).toString() + "/" + (six[it] / 12 % 100) else T.monthShort(six[it]) }, 5, tone, h = 110))
         val nz = mv.filter { it > 0 }
-        if (nz.size > 1) months.addView(label(L("Monthly average: ", "معدّل الشهر: ") + money(nz.sum() / nz.size), 13f, pal.soft), lp(WRAP, WRAP, t = dp(8)))
+        if (nz.size > 1) months.addView(label(L("Monthly average: ", "المعدل الشهري: ") + money(nz.sum() / nz.size), 13f, pal.soft), lp(WRAP, WRAP, t = dp(8)))
         col.addView(months, lp(MATCH, WRAP, t = dp(12)))
 
-        if (list.isNotEmpty()) {
-            col.addView(section(L("All payments of the month", "كل دفعات الشهر")), lp(WRAP, WRAP, l = dp(4), t = dp(22), b = dp(8)))
-            val rows = card(pal).apply { setPadding(dp(14), dp(6), dp(14), dp(6)) }
-            list.take(200).forEach { e -> rows.addView(expRow(e) { edit(e) }) }
-            col.addView(rows, lp(MATCH, WRAP))
-        }
+        col.addView(pill(L("See the movements of this month", "عرض حركات هذا الشهر"), pal.accentSoft, pal.accent, 14f).apply { setOnClickListener { openList { } } }, lp(MATCH, WRAP, t = dp(14)))
     }
 
     // ---------- company ----------
 
     private fun company(col: LinearLayout) {
-        val s = Summary(all, now)
-        col.addView(title(L("Company money", "مصاري الشركة")))
-        col.addView(label(L("What I paid for the company and get back later.", "اللي دفعتو عن الشركة وبرجع بقبضو."), 13.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(6)))
+        val s = Summary(book, now)
+        col.addView(title(L("Company money", "أموال الشركة")))
+        col.addView(label(L("What I paid for the company and get back later.", "ما دفعتُه عن الشركة وأستردّه لاحقًا."), 13.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(6)))
 
         val hero = card(pal, pal.companySoft).apply { setPadding(dp(20), dp(18), dp(20), dp(18)) }
-        hero.addView(label(L("Still to get back", "بعد بدي إقبض"), 14f, pal.company, true))
+        hero.addView(label(L("Still to get back", "المتبقي للاسترداد"), 14f, pal.company, true))
         val line = row().apply { gravity = Gravity.BOTTOM }
         line.addView(label(money(s.owed), 36f, pal.company, true))
         line.addView(label(CUR, 14f, pal.soft), lp(WRAP, WRAP, l = dp(8), b = dp(6)))
         hero.addView(line, lp(WRAP, WRAP, t = dp(8)))
-        hero.addView(label(s.owedList.size.toString() + L(" payments waiting", " دفعة ناطرة") + " · " + L("this month: ", "هالشهر: ") + money(s.companyMonth), 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(8)))
+        hero.addView(label(s.owedList.size.toString() + L(" payments waiting", " دفعة بانتظار الاسترداد") + " · " + L("this month: ", "هذا الشهر: ") + money(s.companyMonth), 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(8)))
         col.addView(hero, lp(MATCH, WRAP, t = dp(14)))
 
+        val anyCompany = book.txs.any { it.type == EXP && it.company }
         if (s.owedList.isEmpty()) {
-            col.addView(emptyCard("✅", if (all.any { it.company }) L("Everything is paid back.", "كل شي انقبض.") else L("Nothing yet.\nWhen you add an expense, choose \"Company\".", "ما في شي بعد.\nلما تضيف دفعة اختار \"شركة\".")), lp(MATCH, WRAP, t = dp(12)))
+            col.addView(emptyCard(if (anyCompany) L("Everything is paid back.", "تم استرداد كل شيء.") else L("Nothing yet.\nWhen you add an expense, choose \"For the company\".", "لا شيء بعد.\nعند إضافة مصروف اختر «عن الشركة».")), lp(MATCH, WRAP, t = dp(12)))
         } else {
             val picked = s.owedList.filter { it.id in sel }
-            val pickedSum = picked.sumOf { it.amount }
+            val pickedSum = picked.sumOf { it.amount + it.fee }
             val allOn = picked.size == s.owedList.size
             val bar = row()
-            bar.addView(pill(if (allOn) L("Untick all", "شيل الكل") else L("Tick all", "علّم الكل"), 0, pal.company, 14f, pal.company).apply {
+            bar.addView(pill(if (allOn) L("Untick all", "إلغاء تحديد الكل") else L("Tick all", "تحديد الكل"), 0, pal.company, 14f, pal.company).apply {
                 setOnClickListener { if (allOn) sel.clear() else sel.addAll(s.owedList.map { it.id }); render() }
             }, lp(WRAP, WRAP))
-            bar.addView(pill(if (picked.isEmpty()) L("Tick what you got back", "علّم اللي قبضتو") else L("Got back ", "قبضت ") + money(pickedSum), if (picked.isEmpty()) pal.track else pal.company, if (picked.isEmpty()) pal.soft else pal.onAccent, 14f).apply {
+            bar.addView(pill(if (picked.isEmpty()) L("Tick what you got back", "حدِّد ما استرددتَه") else L("Got back ", "استرددتُ ") + money(pickedSum), if (picked.isEmpty()) pal.track else pal.company, if (picked.isEmpty()) pal.soft else 0xFFFFFFFF.toInt(), 14f).apply {
                 if (picked.isNotEmpty()) setOnClickListener {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle(L("Mark as paid back?", "علّمهن مقبوضين؟"))
-                        .setMessage(picked.size.toString() + L(" payments · ", " دفعة · ") + money(pickedSum) + " " + CUR)
-                        .setPositiveButton(L("Yes", "إي")) { _, _ -> db.setReimbursed(picked.map { it.id }, true, System.currentTimeMillis()); sel.clear(); reload() }
-                        .setNegativeButton(L("Cancel", "إلغاء"), null).show()
+                    // The money comes back onto one of my accounts: it is written there as an income.
+                    choose(L("Received on which account?", "على أيّ حساب استلمتَ المبلغ؟"), book.accounts.map { it.label }) { which ->
+                        db.reimburse(picked, book.accounts[which].id, System.currentTimeMillis(), L("Paid back by the company", "استرداد من الشركة"))
+                        sel.clear(); reload()
+                    }
                 }
             }, lp(0, WRAP, 1f, l = dp(10)))
             col.addView(bar, lp(MATCH, WRAP, t = dp(14)))
 
-            val rows = card(pal).apply { setPadding(dp(14), dp(6), dp(14), dp(6)) }
-            s.owedList.forEach { e ->
-                rows.addView(expRow(e, e.id in sel, Cats.get(e.cat).label + " · " + T.nice(e.ts, now)) { if (!sel.add(e.id)) sel.remove(e.id); render() }.apply {
-                    setOnLongClickListener { edit(e); true }
+            val rows = listCard()
+            s.owedList.forEach { t ->
+                rows.addView(txRow(t, t.id in sel, book.groupName(t.group) + " · " + book.accName(t.acc) + " · " + T.nice(t.ts, now)) { if (!sel.add(t.id)) sel.remove(t.id); render() }.apply {
+                    setOnLongClickListener { edit(t); true }
                 })
             }
             col.addView(rows, lp(MATCH, WRAP, t = dp(12)))
-            col.addView(label(L("Tap to tick · hold to edit", "كبسة للتعليم · كبسة طويلة للتعديل"), 12.5f, pal.soft), lp(WRAP, WRAP, l = dp(4), t = dp(8)))
+            col.addView(label(L("Tap to tick · hold to edit", "اضغط للتحديد · اضغط مطوَّلًا للتعديل"), 12.5f, pal.soft), lp(WRAP, WRAP, l = dp(4), t = dp(8)))
         }
 
-        val done = all.filter { it.company && it.reimbursed }.sortedByDescending { it.reimbTs }
+        val done = book.txs.filter { it.type == EXP && it.company && it.reimbursed }.sortedByDescending { it.reimbTs }
         if (done.isNotEmpty()) {
-            col.addView(section(L("Paid back", "انقبضو") + " · " + money(done.sumOf { it.amount })), lp(WRAP, WRAP, l = dp(4), t = dp(22), b = dp(8)))
-            val rows = card(pal).apply { setPadding(dp(14), dp(6), dp(14), dp(6)) }
-            done.take(40).forEach { e ->
-                rows.addView(expRow(e, null, L("Paid ", "دفعت ") + T.date(e.ts) + " · " + L("got back ", "قبضت ") + T.date(e.reimbTs)) {
-                    AlertDialog.Builder(this)
-                        .setTitle(e.note.ifEmpty { Cats.get(e.cat).label } + " · " + money(e.amount))
-                        .setItems(arrayOf(L("Not paid back after all", "رجّعها مش مقبوضة"), L("Edit", "تعديل"))) { _, which ->
-                            if (which == 0) { db.setReimbursed(listOf(e.id), false, 0L); reload() } else edit(e)
-                        }.show()
+            col.addView(section(L("Paid back", "تم استردادها") + " · " + money(done.sumOf { it.amount + it.fee })), lp(WRAP, WRAP, l = dp(4), t = dp(22), b = dp(8)))
+            val rows = listCard()
+            done.take(40).forEach { t ->
+                rows.addView(txRow(t, null, L("Paid ", "دُفعت ") + T.date(t.ts) + " · " + L("got back ", "استُردّت ") + T.date(t.reimbTs)) {
+                    choose(book.title(t) + " · " + money(t.amount + t.fee), listOf(L("Not paid back after all", "إلغاء الاسترداد"), L("Edit", "تعديل"))) { which ->
+                        if (which == 0) { db.unReimburse(t); reload() } else edit(t)
+                    }
                 })
             }
             col.addView(rows, lp(MATCH, WRAP))
@@ -370,6 +596,18 @@ class MainActivity : Activity() {
     }
 
     // ---------- settings ----------
+
+    private fun manageRow(box: LinearLayout, color: Int, name: String, value: String, click: () -> Unit) {
+        val r = row().apply { setPadding(0, dp(11), 0, dp(11)); isClickable = true; setOnClickListener { click() } }
+        r.addView(View(this).apply { background = shape(color, dp(6).toFloat()) }, lp(dp(12), dp(12), r = dp(10)))
+        r.addView(label(name, 15f, pal.ink, true), lp(0, WRAP, 1f))
+        r.addView(label(value, 13f, pal.soft), lp(WRAP, WRAP, l = dp(8)))
+        box.addView(r)
+    }
+
+    private fun addButton(box: LinearLayout, text: String, click: () -> Unit) {
+        box.addView(pill("+ $text", pal.accentSoft, pal.accent, 14f).apply { setPadding(dp(16), dp(9), dp(16), dp(9)); setOnClickListener { click() } }, lp(WRAP, WRAP, t = dp(8)))
+    }
 
     private fun settings(col: LinearLayout) {
         col.addView(title(L("Settings", "الإعدادات")))
@@ -386,64 +624,145 @@ class MainActivity : Activity() {
         lang.addView(lr, lp(MATCH, WRAP, t = dp(12)))
         col.addView(lang, lp(MATCH, WRAP, t = dp(16)))
 
+        val look = card(pal)
+        look.addView(section(L("Colour of the app", "لون التطبيق") + " · " + Themes.name(Prefs.theme(this))))
+        val dots = row()
+        for (i in Themes.all.indices) {
+            val on = Prefs.theme(this) == i
+            val c = Themes.all[i][if (pal.night) 1 else 0].toInt()
+            dots.addView(label(if (on) "✓" else "", 16f, inkOn(c), true).apply {
+                gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
+                background = shape(c, dp(22).toFloat(), pal.ink, if (on) dp(2) else 0)
+                contentDescription = Themes.name(i)
+                isClickable = true
+                setOnClickListener { Prefs.setTheme(this@MainActivity, i); Widget.refresh(this@MainActivity); recreate() }
+            }, lp(dp(44), dp(44), r = dp(10)))
+        }
+        look.addView(dots, lp(WRAP, WRAP, t = dp(12)))
+        col.addView(look, lp(MATCH, WRAP, t = dp(12)))
+
         val budget = Prefs.budget(this)
         val b = card(pal)
-        b.addView(section(L("Monthly budget (personal)", "الميزانية الشهرية (شخصي)")))
-        b.addView(label(if (budget > 0) money(budget) + " " + CUR else L("Not set", "مش محددة"), 22f, pal.ink, true), lp(WRAP, WRAP, t = dp(10)))
-        b.addView(label(L("You get a warning at 80% and when you pass it.", "بيطلعلك تنبيه عند 80% ولما تتخطاها."), 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(6)))
+        b.addView(section(L("Monthly budget (personal)", "الميزانية الشهرية (الشخصية)")))
+        b.addView(label(if (budget > 0) money(budget) + " " + CUR else L("Not set", "غير محدَّدة"), 22f, pal.ink, true), lp(WRAP, WRAP, t = dp(10)))
+        b.addView(label(L("A warning shows at 80% and when you pass it.", "يظهر تنبيه عند بلوغ 80% وعند تجاوزها."), 13f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(6)))
         b.addView(pill(L("Change", "تغيير"), pal.accentSoft, pal.accent, 14f).apply { setOnClickListener { askBudget() } }, lp(WRAP, WRAP, t = dp(12)))
         col.addView(b, lp(MATCH, WRAP, t = dp(12)))
 
+        val lock = card(pal)
+        lock.addView(section(L("Privacy", "الخصوصية")))
+        val lockOn = Prefs.lock(this)
+        lock.addView(label(if (lockOn) L("Balances and income are hidden until the fingerprint opens them.", "الأرصدة والوارد مخفيّة إلى أن تُفتح بالبصمة.") else L("Balances and income always show.", "الأرصدة والوارد ظاهرة دائمًا."), 14f, pal.ink, false, 3), lp(WRAP, WRAP, t = dp(8)))
+        lock.addView(pill(if (lockOn) L("Turn the lock off", "إيقاف القفل") else L("Turn the lock on", "تفعيل القفل"), pal.accentSoft, pal.accent, 14f).apply {
+            setOnClickListener { if (lockOn) unlock { Prefs.setLock(this@MainActivity, false); render() } else { Prefs.setLock(this@MainActivity, true); Session.open = false; render() } }
+        }, lp(WRAP, WRAP, t = dp(12)))
+        col.addView(lock, lp(MATCH, WRAP, t = dp(12)))
+
+        // accounts
+        val accounts = card(pal)
+        accounts.addView(section(L("Accounts", "الحسابات")))
+        accounts.addView(label(L("Tap one to rename it or set the balance it started with.", "اضغط على حساب لتغيير اسمه أو تحديد رصيده الافتتاحي."), 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(4)))
+        for (a in book.accounts) manageRow(accounts, a.color, a.label, L("opening ", "افتتاحي ") + secret(a.opening)) { unlock { editAccount(a) } }
+        addButton(accounts, L("Account", "حساب")) {
+            askText(L("New account", "حساب جديد"), L("Name", "الاسم"), "", false) { name ->
+                if (name.isNotEmpty()) { db.saveAccount(0L, name.take(30), Defaults.palette[book.accounts.size % Defaults.palette.size], 0L); reload() }
+            }
+        }
+        col.addView(accounts, lp(MATCH, WRAP, t = dp(12)))
+
+        // parties
+        val parties = card(pal)
+        parties.addView(section(L("Parties: who I pay or who pays me", "الجهات: من أدفع لهم أو من يدفعون لي")))
+        for (p in book.parties) manageRow(parties, book.groupColor(p.group), p.name, book.groupName(p.group)) { editParty(p) }
+        addButton(parties, L("Party", "جهة")) {
+            askText(L("New party", "جهة جديدة"), L("Name: Ali, CIE, Netflix…", "الاسم: علي، CIE، Netflix…"), "", false) { name ->
+                if (name.isNotEmpty()) pickGroup(L("Group of ", "تصنيف ") + name) { g -> db.saveParty(0L, name.take(40), g); reload() }
+            }
+        }
+        col.addView(parties, lp(MATCH, WRAP, t = dp(12)))
+
+        // groups
+        val groups = card(pal)
+        groups.addView(section(L("Groups", "التصنيفات")))
+        for (g in book.groups) manageRow(groups, g.color, g.label, book.parties.count { it.group == g.id }.toString() + L(" parties", " جهة")) {
+            askText(L("Rename the group", "تغيير اسم التصنيف"), L("Name", "الاسم"), g.label, false) { name -> if (name.isNotEmpty()) { db.saveGroup(g.id, name.take(30), g.color); reload() } }
+        }
+        addButton(groups, L("Group", "تصنيف")) {
+            askText(L("New group", "تصنيف جديد"), L("Name", "الاسم"), "", false) { name ->
+                if (name.isNotEmpty()) { db.saveGroup(0L, name.take(30), Defaults.palette[(book.groups.size + 3) % Defaults.palette.size]); reload() }
+            }
+        }
+        col.addView(groups, lp(MATCH, WRAP, t = dp(12)))
+
+        // data
         val data = card(pal)
-        data.addView(section(L("My data", "معلوماتي")))
-        data.addView(label(all.size.toString() + L(" payments saved on this phone", " دفعة محفوظة عالتلفون"), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
-        fun action(icon: String, name: String, hint: String, run: () -> Unit) {
-            val r = row().apply { setPadding(0, dp(12), 0, dp(12)); isClickable = true; setOnClickListener { run() } }
-            r.addView(label(icon, 18f, pal.ink).apply { gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER; background = shape(pal.accentSoft, dp(14).toFloat()) }, lp(dp(42), dp(42), r = dp(12)))
-            val mid = column()
-            mid.addView(label(name, 15f, pal.ink, true))
-            mid.addView(label(hint, 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(4)))
-            r.addView(mid, lp(0, WRAP, 1f))
+        data.addView(section(L("My data", "بياناتي")))
+        data.addView(label(book.txs.size.toString() + L(" movements saved on this phone", " حركة محفوظة على هذا الهاتف"), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
+        fun action(name: String, hint: String, run: () -> Unit) {
+            val r = column().apply { setPadding(0, dp(12), 0, dp(12)); isClickable = true; setOnClickListener { run() } }
+            r.addView(label(name, 15f, pal.accent, true))
+            r.addView(label(hint, 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(4)))
             data.addView(r)
         }
         val stamp = T.iso(now)
-        action("📗", L("Export to Excel", "تصدير Excel"), L("4 sheets: all payments, by month, by category, company", "4 صفحات: كل الدفعات، حسب الشهر، حسب التصنيف، الشركة")) {
-            if (all.isEmpty()) toast(L("Nothing to export yet", "ما في شي للتصدير بعد"))
-            else save("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Masarif_$stamp.xlsx", REQ_XLSX)
+        action(L("Export to Excel", "تصدير إلى Excel"), L("6 sheets: movements, by month, by group, by party, accounts, company", "6 أوراق: الحركات، حسب الشهر، حسب التصنيف، حسب الجهة، الحسابات، الشركة")) {
+            if (book.txs.isEmpty()) toast(L("Nothing to export yet", "لا يوجد ما يُصدَّر بعد"))
+            else unlock { save("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Masarif_$stamp.xlsx", REQ_XLSX) }
         }
-        action("💾", L("Save a backup", "حفظ نسخة احتياطية"), L("One file with everything, to keep in Drive or send to yourself", "ملف واحد فيه كل شي، خلّيه عالـ Drive أو ابعتو لحالك")) {
-            save("application/json", "Masarif_backup_$stamp.json", REQ_BACKUP)
+        action(L("Save a backup", "حفظ نسخة احتياطية"), L("One file with everything, to keep in Drive or send to yourself", "ملف واحد يحوي كل شيء، احفظه في Drive أو أرسله إلى نفسك")) {
+            unlock { save("application/json", "Masarif_backup_$stamp.json", REQ_BACKUP) }
         }
-        action("📥", L("Restore a backup", "استرجاع نسخة احتياطية"), L("Pick a backup file saved before", "اختار ملف نسخة محفوظ من قبل")) {
+        action(L("Restore a backup", "استرجاع نسخة احتياطية"), L("Replaces what is on this phone by a backup file", "يستبدل ما على هذا الهاتف بمحتوى ملف النسخة")) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_RESTORE)
         }
         col.addView(data, lp(MATCH, WRAP, t = dp(12)))
 
-        col.addView(label(L("Widget: hold the home screen › Widgets › Masarif", "الويدجت: كبسة طويلة عالشاشة الرئيسية ‹ Widgets ‹ Masarif"), 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, l = dp(4), t = dp(16)))
+        col.addView(label(L("Widget: hold the home screen › Widgets › Masarif", "الويدجت: اضغط مطوَّلًا على الشاشة الرئيسية ‹ Widgets ‹ Masarif"), 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, l = dp(4), t = dp(16)))
+        col.addView(label("Masarif · by Aidibi", 14f, pal.accent, true).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(MATCH, WRAP, t = dp(22)))
+    }
+
+    private fun pickGroup(titleText: String, pick: (Long) -> Unit) {
+        val groups = book.groups.filter { it.id != book.feeGroup }
+        choose(titleText, groups.map { it.label }) { pick(groups[it].id) }
+    }
+
+    private fun editAccount(a: Account) {
+        choose(a.label, listOf(L("Rename", "تغيير الاسم"), L("Opening balance: ", "الرصيد الافتتاحي: ") + money(a.opening), L("Delete", "حذف"))) { which ->
+            when (which) {
+                0 -> askText(L("Rename the account", "تغيير اسم الحساب"), L("Name", "الاسم"), a.label, false) { name -> if (name.isNotEmpty()) { db.saveAccount(a.id, name.take(30), a.color, a.opening); reload() } }
+                1 -> askText(L("Opening balance of ", "الرصيد الافتتاحي لـ ") + a.label, L("What was on it before the first movement here", "المبلغ الموجود فيه قبل أول حركة مسجَّلة هنا"), if (a.opening > 0) a.opening.toString() else "", true) { v ->
+                    db.saveAccount(a.id, a.name, a.color, if (v.isEmpty()) 0L else (parseAmount(v) ?: 0L)); reload()
+                }
+                else -> if (db.deleteAccount(a.id)) reload() else toast(L("This account has movements, so it stays. Delete or move them first.", "لهذا الحساب حركات مسجَّلة فلا يمكن حذفه. احذفها أو انقلها أولًا."))
+            }
+        }
+    }
+
+    private fun editParty(p: Party) {
+        choose(p.name, listOf(L("Rename", "تغيير الاسم"), L("Group: ", "التصنيف: ") + book.groupName(p.group), L("See its movements", "عرض حركاتها"), L("Delete", "حذف"))) { which ->
+            when (which) {
+                0 -> askText(L("Rename the party", "تغيير اسم الجهة"), L("Name", "الاسم"), p.name, false) { name -> if (name.isNotEmpty()) { db.saveParty(p.id, name.take(40), p.group); reload() } }
+                1 -> pickGroup(L("Group of ", "تصنيف ") + p.name) { g -> db.saveParty(p.id, p.name, g); reload() }
+                2 -> { clearFilter(); fParty = p.id; fPeriod = 5; go(1) }
+                else -> AlertDialog.Builder(this).setTitle(L("Delete ", "حذف ") + p.name + L("?", "؟"))
+                    .setMessage(L("Its movements stay, with its name as their note.", "تبقى حركاتها محفوظة ويُكتب اسمها في الملاحظة."))
+                    .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.deleteParty(p); reload() }
+                    .setNegativeButton(L("Cancel", "إلغاء"), null).show()
+            }
+        }
     }
 
     private fun askBudget() {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            hint = L("Amount in $CUR, 0 for none", "المبلغ بالـ $CUR، 0 لإلغائها")
-            val cur = Prefs.budget(this@MainActivity)
-            if (cur > 0) { setText(cur.toString()); setSelection(text.length) }
+        val cur = Prefs.budget(this)
+        askText(L("Monthly budget", "الميزانية الشهرية"), L("Amount in $CUR, 0 for none", "المبلغ بـ $CUR، و0 لإلغائها"), if (cur > 0) cur.toString() else "", true) { v ->
+            Prefs.setBudget(this, if (v.isEmpty()) 0L else (parseAmount(v) ?: 0L)); reload()
         }
-        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(input) }
-        AlertDialog.Builder(this).setTitle(L("Monthly budget", "الميزانية الشهرية")).setView(box)
-            .setPositiveButton(L("Save", "حفظ")) { _, _ ->
-                Prefs.setBudget(this, (if (input.text.isBlank()) 0L else parseAmount(input.text.toString())) ?: 0L)
-                reload()
-            }
-            .setNegativeButton(L("Cancel", "إلغاء"), null).show()
     }
-
-    private fun toast(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
 
     private fun save(mime: String, name: String, req: Int) {
         try {
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name), req)
-        } catch (e: Exception) { toast(L("No app to save files on this phone", "ما في تطبيق لحفظ الملفات عالتلفون")) }
+        } catch (e: Exception) { toast(L("No app to save files on this phone", "لا يوجد تطبيق لحفظ الملفات على هذا الهاتف")) }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -453,37 +772,35 @@ class MainActivity : Activity() {
         try {
             when (requestCode) {
                 REQ_XLSX -> {
-                    contentResolver.openOutputStream(uri)?.use { Xlsx.write(db.all(), System.currentTimeMillis(), it) }
-                    toast(L("Excel file saved", "انحفظ ملف الـ Excel"))
+                    contentResolver.openOutputStream(uri)?.use { Xlsx.write(db.book(), System.currentTimeMillis(), it) }
+                    toast(L("Excel file saved", "تم حفظ ملف Excel"))
                     try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { }
                 }
                 REQ_BACKUP -> {
                     contentResolver.openOutputStream(uri)?.use { it.write(db.toJson().toByteArray(Charsets.UTF_8)) }
-                    toast(L("Backup saved", "انحفظت النسخة"))
+                    toast(L("Backup saved", "تم حفظ النسخة الاحتياطية"))
                 }
                 REQ_RESTORE -> {
-                    val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: return
-                    pendingRestore = text
-                    AlertDialog.Builder(this).setTitle(L("Restore this backup?", "استرجاع هالنسخة؟"))
-                        .setMessage(L("Add: keeps what is on the phone and adds what is missing.\nReplace: erases what is on the phone first.", "إضافة: بيخلّي اللي عالتلفون وبيزيد الناقص.\nاستبدال: بيمحي اللي عالتلفون بالأول."))
-                        .setPositiveButton(L("Add", "إضافة")) { _, _ -> restore(false) }
-                        .setNeutralButton(L("Replace", "استبدال")) { _, _ -> restore(true) }
+                    pendingRestore = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: return
+                    AlertDialog.Builder(this).setTitle(L("Restore this backup?", "استرجاع هذه النسخة؟"))
+                        .setMessage(L("Everything on this phone is replaced by the content of the file.", "سيُستبدل كل ما على هذا الهاتف بمحتوى الملف."))
+                        .setPositiveButton(L("Replace", "استبدال")) { _, _ -> restore() }
                         .setNegativeButton(L("Cancel", "إلغاء"), null).show()
                 }
             }
         } catch (e: Exception) {
-            toast(L("That did not work: ", "ما مشي الحال: ") + (e.message ?: ""))
+            toast(L("That did not work: ", "تعذّر التنفيذ: ") + (e.message ?: ""))
         }
     }
 
-    private fun restore(replace: Boolean) {
+    private fun restore() {
         val text = pendingRestore ?: return
         pendingRestore = null
         try {
-            val n = db.fromJson(text, replace)
-            toast(n.toString() + L(" payments restored", " دفعة رجعت"))
+            val n = db.fromJson(text)
+            toast(n.toString() + L(" movements restored", " حركة تم استرجاعها"))
         } catch (e: Exception) {
-            toast(L("This file is not a Masarif backup", "هالملف مش نسخة من مصاريف"))
+            toast(L("This file is not a Masarif backup", "هذا الملف ليس نسخة احتياطية من Masarif"))
         }
         reload()
     }

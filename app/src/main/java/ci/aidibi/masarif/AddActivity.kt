@@ -3,55 +3,69 @@ package ci.aidibi.masarif
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.graphics.Typeface
 import android.os.Bundle
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
-import android.view.Gravity
+import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
-import android.widget.GridLayout
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Calendar
 
-/** The small sheet where an expense is typed: opened by + in the app and by + on the widget. With extra "id": edits that expense. */
+/** The sheet where a movement is typed: an expense, an income, or a transfer between my accounts. With extra "id": edits it. */
 class AddActivity : Activity() {
     private lateinit var pal: Pal
     private lateinit var db: Db
-    private var editing: Expense? = null
-    private var cat = "other"
-    private var catPicked = false
+    private lateinit var book: Book
+    private var editing: Tx? = null
+    private var type = EXP
+    private var acc = 0L
+    private var toAcc = 0L
+    private var party = 0L
+    private var group = 0L
     private var company = false
-    private var reimbursed = false
     private var ts = 0L
 
     private lateinit var amount: EditText
+    private lateinit var fee: EditText
     private lateinit var note: EditText
-    private lateinit var kinds: LinearLayout
-    private lateinit var grid: GridLayout
-    private lateinit var dateView: TextView
-    private lateinit var paidBack: TextView
+    private lateinit var typeBox: LinearLayout
+    private lateinit var accBox: LinearLayout
+    private lateinit var partyBox: LinearLayout
+    private lateinit var groupBox: LinearLayout
+    private lateinit var kindBox: LinearLayout
+    private lateinit var whenBox: LinearLayout
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         Prefs.load(this)
         pal = Pal(this)
         db = Db.get(this)
+        book = db.book()
         val id = intent.getLongExtra("id", 0L)
-        editing = if (id > 0) db.one(id) else null
-        val e = editing
-        ts = b?.getLong("ts") ?: e?.ts ?: System.currentTimeMillis()
-        cat = b?.getString("cat") ?: e?.cat ?: "other"
-        catPicked = b?.getBoolean("picked") ?: (e != null)
+        val e = if (id > 0) db.tx(id) else null
+        editing = e
+        val firstAcc = book.accounts.firstOrNull { it.id == Prefs.lastAcc(this) }?.id ?: book.accounts.firstOrNull()?.id ?: 0L
+        type = b?.getInt("type") ?: e?.type ?: intent.getIntExtra("type", EXP)
+        acc = b?.getLong("acc") ?: e?.acc ?: firstAcc
+        toAcc = b?.getLong("toAcc") ?: e?.toAcc ?: 0L
+        party = b?.getLong("party") ?: e?.party ?: 0L
+        group = b?.getLong("group") ?: e?.group ?: book.otherGroup
         company = b?.getBoolean("company") ?: e?.company ?: intent.getBooleanExtra("company", false)
-        reimbursed = b?.getBoolean("reimbursed") ?: e?.reimbursed ?: false
+        ts = b?.getLong("ts") ?: e?.ts ?: System.currentTimeMillis()
         build()
-        if (b == null && e != null) { amount.setText(e.amount.toString()); note.setText(e.note) }
+        if (b == null && e != null) {
+            amount.setText(e.amount.toString()); note.setText(e.note)
+            if (e.fee > 0) fee.setText(e.fee.toString())
+        }
         if (e == null) {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             amount.requestFocus()
@@ -60,60 +74,50 @@ class AddActivity : Activity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        out.putLong("ts", ts); out.putString("cat", cat); out.putBoolean("picked", catPicked); out.putBoolean("company", company); out.putBoolean("reimbursed", reimbursed)
+        out.putInt("type", type); out.putLong("acc", acc); out.putLong("toAcc", toAcc); out.putLong("party", party)
+        out.putLong("group", group); out.putBoolean("company", company); out.putLong("ts", ts)
     }
 
     private fun field(hintText: String, sp: Float, bold: Boolean): EditText = EditText(this).apply {
         hint = hintText
-        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sp)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         setTextColor(pal.ink); setHintTextColor(alpha(pal.soft, 150))
-        if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
+        if (bold) typeface = Typeface.DEFAULT_BOLD
         background = shape(pal.bg, dp(16).toFloat())
-        setPadding(dp(16), dp(14), dp(16), dp(14))
+        setPadding(dp(16), dp(13), dp(16), dp(13))
         setSingleLine(true)
         textAlignment = View.TEXT_ALIGNMENT_VIEW_START
     }
 
     private fun build() {
         val col = column(dp(20)).apply { layoutDirection = if (Lang.ar) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR }
-        col.addView(label(if (editing == null) L("New expense", "دفعة جديدة") else L("Edit expense", "تعديل الدفعة"), 19f, pal.ink, true))
+        col.addView(label(if (editing == null) L("New movement", "حركة جديدة") else L("Edit movement", "تعديل الحركة"), 19f, pal.ink, true))
+
+        typeBox = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        col.addView(typeBox, lp(MATCH, WRAP, t = dp(14)))
 
         val line = row()
         amount = field("0", 28f, true).apply { inputType = InputType.TYPE_CLASS_NUMBER; imeOptions = EditorInfo.IME_ACTION_NEXT }
         line.addView(amount, lp(0, WRAP, 1f))
         line.addView(label(CUR, 15f, pal.soft, true), lp(WRAP, WRAP, l = dp(12)))
-        col.addView(line, lp(MATCH, WRAP, t = dp(16)))
+        col.addView(line, lp(MATCH, WRAP, t = dp(12)))
 
-        note = field(L("What was it? taxi, lunch, fuel…", "شو دفعت؟ تكسي، غدا، بنزين…"), 16f, false).apply {
+        accBox = column(); col.addView(accBox, lp(MATCH, WRAP))
+        fee = field(L("Fee taken by the operator (optional)", "رسوم العملية (اختياري)"), 15f, false).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        col.addView(fee, lp(MATCH, WRAP, t = dp(10)))
+        partyBox = column(); col.addView(partyBox, lp(MATCH, WRAP))
+        groupBox = column(); col.addView(groupBox, lp(MATCH, WRAP))
+
+        note = field(L("Note (optional)", "ملاحظة (اختياري)"), 15f, false).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_ACTION_DONE
             setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { save(); true } else false }
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    if (catPicked) return
-                    val g = Cats.guess(s?.toString() ?: "")
-                    if (g != cat) { cat = g; drawCats() }
-                }
-            })
         }
-        col.addView(note, lp(MATCH, WRAP, t = dp(10)))
+        col.addView(note, lp(MATCH, WRAP, t = dp(12)))
 
-        kinds = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
-        col.addView(kinds, lp(MATCH, WRAP, t = dp(14)))
-        paidBack = pill("", 0, pal.company, 14f)
-        paidBack.setOnClickListener { reimbursed = !reimbursed; drawKinds() }
-        col.addView(paidBack, lp(MATCH, WRAP, t = dp(8)))
-        drawKinds()
-
-        grid = GridLayout(this).apply { columnCount = 4 }
-        col.addView(grid, lp(MATCH, WRAP, t = dp(12)))
-        drawCats()
-
-        dateView = pill("", pal.bg, pal.ink, 14f).apply { setOnClickListener { pickDate() } }
-        col.addView(dateView, lp(WRAP, WRAP, t = dp(12)))
-        drawDate()
+        kindBox = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        col.addView(kindBox, lp(MATCH, WRAP, t = dp(12)))
+        whenBox = row(); col.addView(whenBox, lp(MATCH, WRAP, t = dp(12)))
 
         val buttons = row()
         if (editing != null) buttons.addView(pill(L("Delete", "حذف"), 0, pal.danger, 15f, pal.danger).apply { setOnClickListener { askDelete() } }, lp(WRAP, WRAP, r = dp(10)))
@@ -122,89 +126,146 @@ class AddActivity : Activity() {
         col.addView(buttons, lp(MATCH, WRAP, t = dp(18)))
 
         setContentView(ScrollView(this).apply { addView(col) })
+        draw()
     }
 
-    private fun drawKinds() {
-        kinds.removeAllViews()
-        listOf(L("Personal", "شخصي") to false, "🏢 " + L("Company", "شركة") to true).forEach { (name, isCompany) ->
-            val on = company == isCompany
-            kinds.addView(pill(name, if (on) (if (isCompany) pal.company else pal.accent) else 0, if (on) pal.onAccent else pal.soft, 14f).apply {
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                setOnClickListener { company = isCompany; if (!company) reimbursed = false; drawKinds() }
+    /** A segmented control: one of a few choices. */
+    private fun segments(box: LinearLayout, names: List<String>, selected: Int, tone: (Int) -> Int, pick: (Int) -> Unit) {
+        box.removeAllViews()
+        names.forEachIndexed { i, name ->
+            val on = i == selected
+            box.addView(pill(name, if (on) tone(i) else 0, if (on) inkOn(tone(i)) else pal.soft, 14f).apply {
+                setPadding(dp(6), dp(10), dp(6), dp(10)); setOnClickListener { pick(i) }
             }, lp(0, WRAP, 1f))
         }
-        paidBack.visibility = if (company && editing != null) View.VISIBLE else View.GONE
-        paidBack.text = if (reimbursed) "✓ " + L("Paid back by the company", "انقبضت من الشركة") else L("Not paid back yet · tap if it is", "بعد ما انقبضت · اكبس إذا انقبضت")
-        paidBack.background = shape(if (reimbursed) pal.companySoft else 0, dp(100).toFloat(), pal.company, dp(1))
     }
 
-    private fun drawCats() {
-        grid.removeAllViews()
-        for (c in Cats.all) {
-            val on = c.key == cat
-            val chip = column().apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(2), dp(8), dp(2), dp(8))
-                background = shape(if (on) alpha(c.color, if (pal.night) 90 else 50) else 0, dp(14).toFloat(), if (on) c.color else 0, if (on) dp(2) else 0)
-                isClickable = true
-                contentDescription = c.label
-                setOnClickListener { cat = c.key; catPicked = true; drawCats() }
-            }
-            chip.addView(label(c.emoji, 20f, pal.ink).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER })
-            chip.addView(label(c.label, 11f, if (on) pal.ink else pal.soft, on).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(WRAP, WRAP, t = dp(5)))
-            grid.addView(chip, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply {
-                width = 0; setMargins(dp(2), dp(2), dp(2), dp(2))
-            })
+    /** A titled line of chips that scrolls sideways. A chip is (id, name, colour). */
+    private fun chips(box: LinearLayout, title: String, items: List<Triple<Long, String, Int>>, selected: Long, extra: TextView?, pick: (Long) -> Unit) {
+        box.addView(label(title, 12.5f, pal.soft, true), lp(WRAP, WRAP, t = dp(12), b = dp(6)))
+        val line = row()
+        if (extra != null) line.addView(extra, lp(WRAP, WRAP, r = dp(8)))
+        for ((id, name, color) in items) {
+            val on = id == selected
+            line.addView(pill(name, if (on) color else 0, if (on) inkOn(color) else pal.ink, 13.5f, if (on) 0 else color).apply {
+                setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { pick(id) }
+            }, lp(WRAP, WRAP, r = dp(8)))
         }
+        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(line) }, lp(MATCH, WRAP))
     }
 
-    private fun drawDate() {
+    private fun draw() {
+        segments(typeBox, listOf(L("Expense", "مصروف"), L("Income", "وارد"), L("Transfer", "تحويل")), type,
+            { i -> if (i == INC) pal.plus else if (i == TRF) pal.company else pal.accent }) { i -> type = i; draw() }
+
+        val accounts = book.accounts.map { Triple(it.id, it.label, it.color) }
+        accBox.removeAllViews()
+        val accTitle = when (type) { INC -> L("Received on", "استلمته على"); TRF -> L("From my account", "من حسابي"); else -> L("Paid from", "دفعته من") }
+        chips(accBox, accTitle, accounts, acc, null) { picked -> acc = picked; draw() }
+        if (type == TRF) chips(accBox, L("To my account", "إلى حسابي"), accounts.filter { it.first != acc }, toAcc, null) { picked -> toAcc = picked; draw() }
+        fee.visibility = if (type == INC) View.GONE else View.VISIBLE
+
+        partyBox.removeAllViews()
+        if (type != TRF) {
+            val add = pill("+ " + L("New", "جديدة"), pal.accentSoft, pal.accent, 13.5f).apply { setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { newParty() } }
+            chips(partyBox, if (type == INC) L("From whom", "من أيّ جهة") else L("To whom", "إلى أيّ جهة"),
+                book.partiesByUse.map { Triple(it.id, it.name, book.groupColor(it.group)) }, party, add) { picked ->
+                if (party == picked) party = 0L else {
+                    party = picked
+                    val g = book.party(picked)?.group ?: 0L
+                    if (g != 0L) group = g
+                }
+                draw()
+            }
+        }
+        groupBox.removeAllViews()
+        if (type == EXP) chips(groupBox, L("Group", "التصنيف"), book.groups.filter { it.id != book.feeGroup }.map { Triple(it.id, it.label, it.color) }, group, null) { picked -> group = picked; draw() }
+
+        kindBox.visibility = if (type == EXP) View.VISIBLE else View.GONE
+        segments(kindBox, listOf(L("Personal", "شخصي"), L("For the company", "عن الشركة")), if (company) 1 else 0, { i -> if (i == 1) pal.company else pal.accent }) { i -> company = i == 1; draw() }
+
+        whenBox.removeAllViews()
         val now = System.currentTimeMillis()
         val d = T.dayStart(ts); val today = T.dayStart(now)
-        dateView.text = "📅  " + when (d) {
+        val day = when (d) {
             today -> L("Today", "اليوم")
-            T.addDays(today, -1) -> L("Yesterday", "مبارح")
+            T.addDays(today, -1) -> L("Yesterday", "أمس")
             else -> T.date(ts) + " " + Calendar.getInstance().apply { timeInMillis = ts }.get(Calendar.YEAR)
-        } + "  ▾"
+        }
+        whenBox.addView(pill("📅  $day", pal.bg, pal.ink, 14f).apply { setOnClickListener { pickDate() } }, lp(WRAP, WRAP, r = dp(8)))
+        whenBox.addView(pill("🕒  " + T.time(ts), pal.bg, pal.ink, 14f).apply { setOnClickListener { pickTime() } }, lp(WRAP, WRAP))
+    }
+
+    private fun newParty() {
+        val input = EditText(this).apply { hint = L("Name: Ali, CIE, Netflix…", "الاسم: علي، CIE، Netflix…"); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(input) }
+        AlertDialog.Builder(this).setTitle(L("New party", "جهة جديدة")).setView(box)
+            .setPositiveButton(L("Next", "التالي")) { _, _ ->
+                val name = input.text.toString().trim().take(40)
+                if (name.isNotEmpty()) {
+                    val groups = book.groups.filter { it.id != book.feeGroup }
+                    AlertDialog.Builder(this).setTitle(L("Group of ", "تصنيف ") + name)
+                        .setItems(groups.map { it.label }.toTypedArray()) { _, which ->
+                            party = db.saveParty(0L, name, groups[which].id)
+                            group = groups[which].id
+                            book = db.book()
+                            draw()
+                        }.show()
+                }
+            }
+            .setNegativeButton(L("Cancel", "إلغاء"), null).show()
     }
 
     private fun pickDate() {
         val c = Calendar.getInstance().apply { timeInMillis = ts }
         DatePickerDialog(this, { _, y, m, d ->
-            val time = Calendar.getInstance()
-            if (editing != null) time.timeInMillis = ts
-            time.set(Calendar.YEAR, y); time.set(Calendar.MONTH, m); time.set(Calendar.DAY_OF_MONTH, d)
-            ts = time.timeInMillis
-            drawDate()
-        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply {
-            datePicker.maxDate = System.currentTimeMillis()
-        }.show()
+            ts = Calendar.getInstance().apply { timeInMillis = ts; set(Calendar.YEAR, y); set(Calendar.MONTH, m); set(Calendar.DAY_OF_MONTH, d) }.timeInMillis
+            draw()
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply { datePicker.maxDate = System.currentTimeMillis() }.show()
+    }
+
+    private fun pickTime() {
+        val c = Calendar.getInstance().apply { timeInMillis = ts }
+        TimePickerDialog(this, { _, h, m ->
+            ts = Calendar.getInstance().apply { timeInMillis = ts; set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m); set(Calendar.SECOND, 0) }.timeInMillis
+            draw()
+        }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show()
     }
 
     private fun askDelete() {
         val e = editing ?: return
-        AlertDialog.Builder(this).setTitle(L("Delete this expense?", "حذف هالدفعة؟"))
-            .setMessage(e.note.ifEmpty { Cats.get(e.cat).label } + " · " + money(e.amount) + " " + CUR)
-            .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.delete(e.id); Widget.refresh(this); finish() }
+        AlertDialog.Builder(this).setTitle(L("Delete this movement?", "حذف هذه الحركة؟"))
+            .setMessage(book.title(e) + " · " + money(e.amount) + " " + CUR)
+            .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.deleteTx(e.id); Widget.refresh(this); finish() }
             .setNegativeButton(L("Cancel", "إلغاء"), null).show()
     }
+
+    private fun warn(text: String) { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
 
     private fun save() {
         val a = parseAmount(amount.text.toString())
         if (a == null) { amount.error = L("Type the amount", "اكتب المبلغ"); amount.requestFocus(); return }
+        if (book.acc(acc) == null) { warn(L("Choose the account", "اختر الحساب")); return }
+        if (type == TRF && (toAcc == 0L || toAcc == acc || book.acc(toAcc) == null)) { warn(L("Choose the account that receives", "اختر الحساب المستلِم")); return }
+        val f = if (type == INC || fee.text.isBlank()) 0L else (parseAmount(fee.text.toString()) ?: 0L)
         val now = System.currentTimeMillis()
         val old = editing
-        val text = note.text.toString().trim().replace(Regex("\\s+"), " ").take(80)
-        val paid = company && reimbursed
-        val e = Expense(old?.id ?: 0L, ts, a, text, cat, company, paid, if (paid) (old?.reimbTs?.takeIf { it > 0 } ?: now) else 0L)
-        val before = Summary(db.all(), now).month
-        if (old == null) db.insert(e) else db.update(e)
-        val after = Summary(db.all(), now).month
+        val text = note.text.toString().trim().replace(Regex("\\s+"), " ").take(120)
+        val isCompany = type == EXP && company
+        // An expense that stops being a company expense loses its reimbursement.
+        var keep = old
+        if (old != null && old.reimbursed && !isCompany) { db.unReimburse(old); keep = old.copy(reimbursed = false, reimbTs = 0L, reimbTx = 0L) }
+        val t = Tx(old?.id ?: 0L, ts, old?.created ?: now, type, a, f, acc, if (type == TRF) toAcc else 0L, if (type == TRF) 0L else party, if (type == EXP) group else 0L, text,
+            isCompany, keep?.reimbursed ?: false, keep?.reimbTs ?: 0L, keep?.reimbTx ?: 0L)
+        val before = Summary(db.book(), now).month
+        if (old == null) db.insertTx(t) else db.updateTx(t)
+        Prefs.setLastAcc(this, acc)
+        val after = Summary(db.book(), now).month
         val budget = Prefs.budget(this)
         val message = when {
-            budget > 0 && before <= budget && after > budget -> "⚠️ " + L("You passed the monthly budget by ", "تخطيت الميزانية الشهرية بـ ") + money(after - budget)
-            budget > 0 && before * 10 < budget * 8 && after * 10 >= budget * 8 -> "⚠️ " + L("80% of the monthly budget is spent. Left: ", "صرفت 80% من الميزانية. الباقي: ") + money(budget - after)
-            else -> L("Saved", "انحفظت") + " · " + money(a) + (if (text.isEmpty()) "" else " · $text") + (if (company) " · " + L("Company", "شركة") else "")
+            budget > 0 && before <= budget && after > budget -> "⚠️ " + L("You passed the monthly budget by ", "تجاوزتَ الميزانية الشهرية بمقدار ") + money(after - budget)
+            budget > 0 && before * 10 < budget * 8 && after * 10 >= budget * 8 -> "⚠️ " + L("80% of the monthly budget is spent. Left: ", "أنفقتَ 80% من الميزانية الشهرية. المتبقي: ") + money(budget - after)
+            else -> L("Saved", "تم الحفظ") + " · " + money(a) + " · " + book.title(t)
         }
         Toast.makeText(this, message, if (message.startsWith("⚠️")) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
         Widget.refresh(this)

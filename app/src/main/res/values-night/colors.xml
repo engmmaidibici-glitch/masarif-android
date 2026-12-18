@@ -5,4 +5,10 @@
     <color name="accent">#52CE8B</color>
     <color name="dialog_bg">#17211C</color>
     <color name="w_bg">#123A29</color>
+    <color name="w_bg_0">#123A29</color>
+    <color name="w_bg_1">#14304F</color>
+    <color name="w_bg_2">#2C2147</color>
+    <color name="w_bg_3">#123A40</color>
+    <color name="w_bg_4">#45301A</color>
+    <color name="w_bg_5">#47202F</color>
 </resources>

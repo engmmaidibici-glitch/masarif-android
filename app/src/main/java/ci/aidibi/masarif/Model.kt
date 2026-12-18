@@ -11,81 +11,116 @@ fun L(en: String, ar: String): String = if (Lang.ar) ar else en
 
 const val CUR = "FCFA"
 
-data class Expense(
+const val EXP = 0
+const val INC = 1
+const val TRF = 2
+
+data class Account(val id: Long, val key: String, val name: String, val color: Int, val opening: Long) {
+    val label: String get() = if (name.isNotEmpty()) name else if (key == "cash") L("Cash", "نقدًا") else key
+}
+
+data class Group(val id: Long, val key: String, val name: String, val color: Int) {
+    val label: String get() = if (name.isNotEmpty()) name else Defaults.groupLabel(key)
+}
+
+data class Party(val id: Long, val name: String, val group: Long)
+
+/** One movement of money. type EXP: paid from acc. INC: received on acc. TRF: moved from acc to toAcc. fee: what the operator took, on top. */
+data class Tx(
     val id: Long = 0,
     val ts: Long,
+    val created: Long,
+    val type: Int,
     val amount: Long,
-    val note: String,
-    val cat: String,
+    val fee: Long = 0,
+    val acc: Long,
+    val toAcc: Long = 0,
+    val party: Long = 0,
+    val group: Long = 0,
+    val note: String = "",
     val company: Boolean = false,
     val reimbursed: Boolean = false,
     val reimbTs: Long = 0,
+    val reimbTx: Long = 0,
 )
 
-class Cat(val key: String, val emoji: String, val en: String, val ar: String, val color: Int, val words: List<String>) {
-    val label: String get() = L(en, ar)
+object Defaults {
+    class G(val key: String, val en: String, val ar: String, val color: Int)
+    val groups = listOf(
+        G("family", "Family", "العائلة", 0xFFF2A93B.toInt()),
+        G("bills", "Bills & subscriptions", "الفواتير والاشتراكات", 0xFF0FA3A3.toInt()),
+        G("food", "Food", "الطعام", 0xFFEF6C3A.toInt()),
+        G("transport", "Transport & fuel", "المواصلات والوقود", 0xFF2F80ED.toInt()),
+        G("shopping", "Shopping", "المشتريات", 0xFFE0559A.toInt()),
+        G("health", "Health", "الصحة", 0xFFE5484D.toInt()),
+        G("work", "Work", "العمل", 0xFF3D6E8F.toInt()),
+        G("fees", "Transfer fees", "رسوم التحويل", 0xFF8E5CF7.toInt()),
+        G("other", "Other", "أخرى", 0xFF7D8B86.toInt()),
+    )
+    fun groupLabel(key: String): String = groups.firstOrNull { it.key == key }?.let { L(it.en, it.ar) } ?: key
+
+    /** name, key, colour: close to each operator's own colour, names only. */
+    val accounts = listOf(
+        Triple("BNI", "", 0xFF12803F.toInt()),
+        Triple("Wave", "", 0xFF16A9E0.toInt()),
+        Triple("Orange Money", "", 0xFFF07800.toInt()),
+        Triple("MTN MoMo", "", 0xFFD9A400.toInt()),
+        Triple("", "cash", 0xFF6B7B74.toInt()),
+    )
+    val parties = listOf("CIE" to "bills", "Starlink" to "bills", "Netflix" to "bills", "Anthropic" to "bills", "Gemini" to "bills", "Fer" to "other", "Delivery" to "food")
+    val palette = intArrayOf(0xFF12803F.toInt(), 0xFF16A9E0.toInt(), 0xFFF07800.toInt(), 0xFFD9A400.toInt(), 0xFF8E5CF7.toInt(), 0xFFE0559A.toInt(), 0xFFE5484D.toInt(), 0xFF0FA3A3.toInt(), 0xFF3D6E8F.toInt(), 0xFF6B7B74.toInt())
 }
 
-object Cats {
-    val all: List<Cat> = listOf(
-        Cat("food", "🍽️", "Food", "أكل", 0xFFEF6C3A.toInt(), listOf(
-            "food", "resto", "restaurant", "lunch", "dinner", "breakfast", "cafe", "café", "coffee", "pizza", "burger", "sandwich",
-            "supermarche", "supermarché", "supermarket", "market", "marché", "marche", "grocery", "groceries", "pain", "eau", "water",
-            "manger", "repas", "dejeuner", "déjeuner", "diner", "dîner", "poulet", "viande", "poisson", "fruits", "legumes", "légumes",
-            "أكل", "اكل", "مطعم", "غدا", "غداء", "عشا", "عشاء", "فطور", "ترويقة", "قهوة", "سوبرماركت", "خبز", "مي", "خضرة", "خضار",
-            "لحمة", "دجاج", "منقوشة", "شاورما", "سمك", "فواكه", "حلو", "عصير")),
-        Cat("transport", "🚕", "Transport", "مواصلات", 0xFF2F80ED.toInt(), listOf(
-            "taxi", "yango", "uber", "bus", "gbaka", "woro", "transport", "trajet", "peage", "péage", "parking", "billet", "ticket",
-            "vol", "flight", "avion", "train", "تكسي", "تاكسي", "باص", "مواصلات", "نقل", "موقف", "تذكرة", "طيارة", "سفر")),
-        Cat("fuel", "⛽", "Fuel & car", "بنزين وسيارة", 0xFF8E5CF7.toInt(), listOf(
-            "essence", "carburant", "gasoil", "gazoil", "diesel", "fuel", "gas", "petrol", "vidange", "garage", "mecanicien", "mécanicien",
-            "pneu", "lavage", "voiture", "car", "بنزين", "مازوت", "ديزل", "سيارة", "غيار", "زيت", "كراج", "ميكانيكي", "دولاب", "غسيل")),
-        Cat("home", "🏠", "Home & bills", "بيت وفواتير", 0xFF0FA3A3.toInt(), listOf(
-            "loyer", "rent", "cie", "sodeci", "electricite", "électricité", "electricity", "courant", "facture", "bill", "gaz", "maison",
-            "menage", "ménage", "gardien", "plombier", "meuble", "آجار", "اجار", "إيجار", "ايجار", "كهربا", "كهرباء", "فاتورة", "غاز",
-            "بيت", "ناطور", "تنظيف", "سنكري", "فرش")),
-        Cat("phone", "📱", "Phone & internet", "تلفون وإنترنت", 0xFF4F6BED.toInt(), listOf(
-            "orange", "mtn", "moov", "credit", "crédit", "unite", "unité", "unites", "unités", "forfait", "internet", "wifi", "data",
-            "recharge", "phone", "telephone", "téléphone", "abonnement", "netflix", "رصيد", "تلفون", "انترنت", "إنترنت", "تشريج",
-            "وحدات", "اشتراك", "واي")),
-        Cat("shopping", "🛍️", "Shopping", "مشتريات", 0xFFE0559A.toInt(), listOf(
-            "shopping", "habits", "vetement", "vêtement", "vetements", "vêtements", "chaussure", "chaussures", "clothes", "shoes", "cadeau",
-            "gift", "amazon", "ثياب", "تياب", "صباط", "حذاء", "هدية", "مشتريات", "غراض", "أغراض")),
-        Cat("health", "💊", "Health", "صحة", 0xFFE5484D.toInt(), listOf(
-            "pharmacie", "pharmacy", "medicament", "médicament", "medicaments", "médicaments", "docteur", "doctor", "medecin", "médecin",
-            "clinique", "hopital", "hôpital", "hospital", "analyse", "dentiste", "صيدلية", "دوا", "دواء", "دكتور", "حكيم", "مستشفى",
-            "تحليل", "أسنان", "اسنان")),
-        Cat("family", "👨‍👩‍👧", "Family & kids", "عيلة وولاد", 0xFFF2A93B.toInt(), listOf(
-            "ecole", "école", "school", "scolarite", "scolarité", "enfant", "enfants", "kids", "jouet", "jouets", "couche", "couches",
-            "lait", "famille", "مدرسة", "ولاد", "أولاد", "اولاد", "لعبة", "العاب", "ألعاب", "حفاضات", "حليب", "عيلة", "قسط")),
-        Cat("leisure", "🎮", "Leisure", "ترفيه", 0xFF2FB573.toInt(), listOf(
-            "cinema", "cinéma", "sortie", "jeu", "jeux", "game", "games", "playstation", "sport", "gym", "piscine", "hotel", "hôtel",
-            "voyage", "vacances", "coiffeur", "barber", "سينما", "طلعة", "سهرة", "لعب", "نادي", "رياضة", "مسبح", "فندق", "رحلة",
-            "حلاق", "أركيلة", "اركيلة")),
-        Cat("work", "🧰", "Work", "شغل", 0xFF3D6E8F.toInt(), listOf(
-            "chantier", "materiel", "matériel", "materiaux", "matériaux", "ciment", "fer", "gravier", "sable", "ouvrier", "ouvriers",
-            "main", "impression", "tirage", "plan", "plans", "bureau", "fourniture", "fournitures", "drone", "batterie", "mission",
-            "perdiem", "location", "engin", "شغل", "ورشة", "عمال", "عامل", "ترابة", "حديد", "رمل", "بحص", "طباعة", "مكتب", "مهمة",
-            "معدات", "قرطاسية")),
-        Cat("other", "📌", "Other", "غير شي", 0xFF7D8B86.toInt(), emptyList()),
-    )
+/** What counts as spending: an expense, or the fee of an expense or a transfer. */
+class Spend(val tx: Tx, val amount: Long, val group: Long, val isFee: Boolean)
 
-    fun get(key: String): Cat = all.firstOrNull { it.key == key } ?: all.last()
+/** Everything that is saved, with the lookups and the sums that the screens share. */
+class Book(val accounts: List<Account>, val groups: List<Group>, val parties: List<Party>, val txs: List<Tx>) {
+    private val accMap = accounts.associateBy { it.id }
+    private val groupMap = groups.associateBy { it.id }
+    private val partyMap = parties.associateBy { it.id }
+    val feeGroup: Long = groups.firstOrNull { it.key == "fees" }?.id ?: 0L
+    val otherGroup: Long = groups.firstOrNull { it.key == "other" }?.id ?: 0L
 
-    /** Guess a category from the words of the note; "other" when nothing matches. */
-    fun guess(note: String): String {
-        val toks = note.lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.flatMap { t ->
-            val stripped = when {
-                t.length > 4 && t.startsWith("بال") -> t.substring(3)
-                t.length > 3 && (t.startsWith("ال") || t.startsWith("لل")) -> t.substring(2)
-                else -> t
+    fun acc(id: Long): Account? = accMap[id]
+    fun group(id: Long): Group? = groupMap[id]
+    fun party(id: Long): Party? = partyMap[id]
+    fun accName(id: Long): String = accMap[id]?.label ?: "?"
+    fun groupName(id: Long): String = groupMap[id]?.label ?: L("Other", "أخرى")
+    fun groupColor(id: Long): Int = groupMap[id]?.color ?: 0xFF7D8B86.toInt()
+
+    fun title(t: Tx): String = when {
+        t.type == TRF -> accName(t.acc) + L(" → ", " ← ") + accName(t.toAcc)
+        t.party != 0L && partyMap[t.party] != null -> partyMap[t.party]!!.name
+        t.note.isNotEmpty() -> t.note
+        t.type == INC -> L("Income", "وارد")
+        else -> groupName(t.group)
+    }
+
+    val spends: List<Spend> = txs.flatMap { t ->
+        val out = ArrayList<Spend>(2)
+        if (t.type == EXP) out.add(Spend(t, t.amount, t.group, false))
+        if (t.fee > 0 && t.type != INC) out.add(Spend(t, t.fee, feeGroup, true))
+        out
+    }
+    val personal: List<Spend> = spends.filter { !it.tx.company }
+
+    fun balance(accId: Long): Long {
+        var b = accMap[accId]?.opening ?: 0L
+        for (t in txs) {
+            when (t.type) {
+                EXP -> if (t.acc == accId) b -= t.amount + t.fee
+                INC -> if (t.acc == accId) b += t.amount
+                TRF -> { if (t.acc == accId) b -= t.amount + t.fee; if (t.toAcc == accId) b += t.amount }
             }
-            if (stripped == t) listOf(t) else listOf(t, stripped)
         }
-        for (c in all) {
-            if (toks.any { t -> c.words.any { w -> t == w || (w.length >= 5 && t.startsWith(w)) } }) return c.key
-        }
-        return "other"
+        return b
+    }
+
+    /** How often each party was used: the most used come first where one is picked. */
+    val partiesByUse: List<Party> by lazy {
+        val n = txs.groupingBy { it.party }.eachCount()
+        parties.sortedWith(compareByDescending<Party> { n[it.id] ?: 0 }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
 }
 
@@ -157,30 +192,32 @@ object T {
     fun date(ts: Long): String = cal(ts).let { it.get(Calendar.DAY_OF_MONTH).toString() + " " + monthShort(it.get(Calendar.YEAR) * 12 + it.get(Calendar.MONTH)) }
     fun iso(ts: Long): String = cal(ts).let { String.format(Locale.US, "%04d-%02d-%02d", it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) }
 
+    fun full(ts: Long): String = date(ts) + " " + cal(ts).get(Calendar.YEAR) + " · " + time(ts)
     /** "Today 14:05", "Yesterday", "12 Dec". */
     fun nice(ts: Long, now: Long): String {
         val d = dayStart(ts); val today = dayStart(now)
         return when {
             d == today -> L("Today", "اليوم") + " " + time(ts)
-            d == addDays(today, -1) -> L("Yesterday", "مبارح")
-            else -> date(ts)
+            d == addDays(today, -1) -> L("Yesterday", "أمس") + " " + time(ts)
+            else -> date(ts) + " · " + time(ts)
         }
     }
 }
 
-/** The sums that the screens and the widget show. Personal spending and company money are kept apart. */
-class Summary(all: List<Expense>, now: Long) {
+/** The sums of now: personal spending and company money are kept apart. */
+class Summary(book: Book, now: Long) {
     val ym = T.ym(now)
     private val today0 = T.dayStart(now)
+    private val tomorrow0 = T.addDays(today0, 1)
     private val week0 = T.weekStart(now)
     private val month0 = T.monthStart(ym)
     private val next0 = T.monthStart(ym + 1)
-    private val personal = all.filter { !it.company }
-    val month: Long = personal.filter { it.ts in month0 until next0 }.sumOf { it.amount }
-    val today: Long = personal.filter { it.ts >= today0 && it.ts < T.addDays(today0, 1) }.sumOf { it.amount }
-    val week: Long = personal.filter { it.ts >= week0 && it.ts < T.addDays(today0, 1) }.sumOf { it.amount }
+    val month: Long = book.personal.filter { it.tx.ts in month0 until next0 }.sumOf { it.amount }
+    val today: Long = book.personal.filter { it.tx.ts in today0 until tomorrow0 }.sumOf { it.amount }
+    val week: Long = book.personal.filter { it.tx.ts in week0 until tomorrow0 }.sumOf { it.amount }
     val perDay: Long = month / T.dayOfMonth(now).coerceAtLeast(1)
-    val owedList: List<Expense> = all.filter { it.company && !it.reimbursed }
-    val owed: Long = owedList.sumOf { it.amount }
-    val companyMonth: Long = all.filter { it.company && it.ts in month0 until next0 }.sumOf { it.amount }
+    val income: Long = book.txs.filter { it.type == INC && it.ts in month0 until next0 }.sumOf { it.amount }
+    val owedList: List<Tx> = book.txs.filter { it.type == EXP && it.company && !it.reimbursed }
+    val owed: Long = owedList.sumOf { it.amount + it.fee }
+    val companyMonth: Long = book.txs.filter { it.type == EXP && it.company && it.ts in month0 until next0 }.sumOf { it.amount + it.fee }
 }

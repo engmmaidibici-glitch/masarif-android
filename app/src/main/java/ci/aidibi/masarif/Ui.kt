@@ -15,6 +15,19 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 
+/** The colours the person can choose in Settings: accent day/night, soft day/night, hero day/night. */
+object Themes {
+    val all: List<LongArray> = listOf(
+        longArrayOf(0xFF0B7A4B, 0xFF52CE8B, 0xFFDDF1E6, 0xFF173426, 0xFF0B5F3C, 0xFF123A29),   // green
+        longArrayOf(0xFF1F5FA8, 0xFF7FB3F5, 0xFFE0ECFA, 0xFF18293D, 0xFF174A85, 0xFF14304F),   // blue
+        longArrayOf(0xFF6B3FB8, 0xFFB79CF2, 0xFFECE4FA, 0xFF2A2140, 0xFF53308F, 0xFF2C2147),   // purple
+        longArrayOf(0xFF0B7C86, 0xFF5CCFD9, 0xFFDAF1F3, 0xFF15343A, 0xFF095F67, 0xFF123A40),   // teal
+        longArrayOf(0xFFB8560A, 0xFFF2A65A, 0xFFFBE9D7, 0xFF3A2816, 0xFF94450A, 0xFF45301A),   // orange
+        longArrayOf(0xFFB5356B, 0xFFF28DB6, 0xFFFAE1EC, 0xFF3D1D2B, 0xFF8F2A55, 0xFF47202F),   // rose
+    )
+    fun name(i: Int): String = listOf(L("Green", "أخضر"), L("Blue", "أزرق"), L("Purple", "بنفسجي"), L("Teal", "فيروزي"), L("Orange", "برتقالي"), L("Rose", "وردي"))[i]
+}
+
 /** The colours of the app, for day and night. Green = personal spending, blue = company money. */
 class Pal(ctx: Context) {
     val night: Boolean = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -24,14 +37,16 @@ class Pal(ctx: Context) {
     val ink = c(0xFF10231B, 0xFFE8F2EC)
     val soft = c(0xFF5B6F66, 0xFF9DB0A6)
     val track = c(0xFFE1E9E4, 0xFF27352E)
-    val accent = c(0xFF0B7A4B, 0xFF52CE8B)
-    val onAccent = c(0xFFFFFFFF, 0xFF06281A)
-    val accentSoft = c(0xFFDDF1E6, 0xFF173426)
+    private val th = Themes.all[Prefs.theme(ctx)]
+    val accent = c(th[0], th[1])
+    val onAccent = c(0xFFFFFFFF, 0xFF0B1512)
+    val accentSoft = c(th[2], th[3])
     val company = c(0xFF1F5FA8, 0xFF7FB3F5)
     val companySoft = c(0xFFE0ECFA, 0xFF18293D)
     val warn = c(0xFFC2570C, 0xFFF2A65A)
     val danger = c(0xFFC93636, 0xFFF07F7F)
-    val hero = c(0xFF0B5F3C, 0xFF123A29)
+    val hero = c(th[4], th[5])
+    val plus = c(0xFF0B7A4B, 0xFF52CE8B)
     val onHero = c(0xFFFFFFFF, 0xFFE8F2EC)
     val onHeroSoft = c(0xFFBFE3D0, 0xFF9DC7B0)
 }
@@ -67,6 +82,12 @@ fun Context.column(pad: Int = 0): LinearLayout = LinearLayout(this).apply { orie
 fun Context.row(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 
 fun Context.card(pal: Pal, color: Int = pal.card): LinearLayout = column(dp(16)).apply { background = shape(color, dp(20).toFloat()) }
+
+/** White or dark ink, whichever reads on this fill (a yellow chip takes dark ink). */
+fun inkOn(color: Int): Int {
+    val lum = (0.299 * ((color shr 16) and 0xFF) + 0.587 * ((color shr 8) and 0xFF) + 0.114 * (color and 0xFF)) / 255.0
+    return if (lum > 0.62) 0xFF10231B.toInt() else 0xFFFFFFFF.toInt()
+}
 
 /** A filled or outlined pill button made of a TextView. */
 fun Context.pill(text: String, fill: Int, ink: Int, sp: Float = 15f, stroke: Int = 0): TextView = label(text, sp, ink, true).apply {

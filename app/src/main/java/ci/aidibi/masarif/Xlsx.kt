@@ -6,7 +6,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Writes a real .xlsx with no library: 4 sheets (all expenses, by month, by category, company money).
+ * Writes a real .xlsx with no library: 6 sheets (movements, by month, by group, by party, accounts, company money).
  * Header colours say where a column comes from: blue = what was typed, green = how it is classified,
  * orange = company money and its reimbursement.
  */
@@ -35,69 +35,98 @@ object Xlsx {
 
     private fun serial(ts: Long): Double = (ts + TimeZone.getDefault().getOffset(ts)) / 86_400_000.0 + 25569.0
 
-    fun write(all: List<Expense>, now: Long, out: OutputStream) {
-        val list = all.sortedBy { it.ts }
-        val yes = L("Yes", "إي"); val no = L("Not yet", "بعد")
-        val personal = L("Personal", "شخصي"); val company = L("Company", "شركة")
+    fun write(book: Book, now: Long, out: OutputStream) {
+        val list = book.txs.sortedBy { it.ts }
+        val yes = L("Yes", "نعم"); val no = L("Not yet", "ليس بعد")
+        val personal = L("Personal", "شخصي"); val company = L("Company", "الشركة")
         val total = L("Total", "المجموع")
+        val typeName = listOf(L("Expense", "مصروف"), L("Income", "وارد"), L("Transfer", "تحويل"))
+        val cur = "($CUR)"
 
-        // 1. every expense
-        val s1 = Sheet(L("Expenses", "المصاريف"), listOf(13, 8, 14, 34, 20, 12, 14, 15))
-        s1.row(s(L("Date", "التاريخ"), H_BLUE), s(L("Time", "الوقت"), H_BLUE), s(L("Amount ($CUR)", "المبلغ ($CUR)"), H_BLUE), s(L("What", "شو"), H_BLUE),
-            s(L("Category", "التصنيف"), H_GREEN), s(L("Type", "النوع"), H_GREEN),
-            s(L("Reimbursed", "انقبض"), H_ORANGE), s(L("Reimbursed on", "تاريخ القبض"), H_ORANGE))
-        for (e in list) {
-            val day = Math.floor(serial(e.ts))
-            s1.row(d(day, DATE), d(serial(e.ts) - day, TIME), n(e.amount), s(e.note), s(Cats.get(e.cat).label), s(if (e.company) company else personal),
-                if (e.company) s(if (e.reimbursed) yes else no) else s(""),
-                if (e.company && e.reimbursed && e.reimbTs > 0) d(Math.floor(serial(e.reimbTs)), DATE) else s(""))
+        // 1. every movement
+        val s1 = Sheet(L("Movements", "الحركات"), listOf(13, 8, 12, 14, 12, 16, 16, 20, 22, 30, 12, 13, 14, 18))
+        s1.row(s(L("Date", "التاريخ"), H_BLUE), s(L("Time", "الوقت"), H_BLUE), s(L("Type", "النوع"), H_BLUE), s(L("Amount $cur", "المبلغ $cur"), H_BLUE), s(L("Fee $cur", "الرسوم $cur"), H_BLUE),
+            s(L("Account", "الحساب"), H_BLUE), s(L("To account", "إلى حساب"), H_BLUE), s(L("Party", "الجهة"), H_BLUE), s(L("Note", "ملاحظة"), H_BLUE),
+            s(L("Group", "التصنيف"), H_GREEN), s(L("Personal / Company", "شخصي / الشركة"), H_GREEN),
+            s(L("Reimbursed", "تم الاسترداد"), H_ORANGE), s(L("Reimbursed on", "تاريخ الاسترداد"), H_ORANGE), s(L("Recorded at", "وقت التسجيل"), H_BLUE))
+        for (t in list) {
+            val day = Math.floor(serial(t.ts))
+            s1.row(d(day, DATE), d(serial(t.ts) - day, TIME), s(typeName[t.type]), n(t.amount), if (t.fee > 0) n(t.fee) else s(""),
+                s(book.accName(t.acc)), s(if (t.type == TRF) book.accName(t.toAcc) else ""), s(book.party(t.party)?.name ?: ""), s(t.note),
+                s(if (t.type == EXP) book.groupName(t.group) else ""), s(if (t.type == TRF) "" else if (t.company) company else personal),
+                if (t.type == EXP && t.company) s(if (t.reimbursed) yes else no) else s(""),
+                if (t.reimbursed && t.reimbTs > 0) d(Math.floor(serial(t.reimbTs)), DATE) else s(""), s(T.iso(t.created) + " " + T.time(t.created)))
         }
-        s1.filterCols = 8
-        val last1 = list.size + 1
-        if (list.isNotEmpty()) s1.row(s(total, TOT_TXT), blank(), f("SUBTOTAL(109,C2:C$last1)", list.sumOf { it.amount }), blank(), blank(), blank(), blank(), blank())
+        s1.filterCols = 14
 
         // 2. by month
-        val s2 = Sheet(L("By month", "حسب الشهر"), listOf(22, 16, 16, 18, 16, 12))
-        s2.row(s(L("Month", "الشهر"), H_BLUE), s(personal, H_GREEN), s(company, H_ORANGE), s(L("Company not paid back", "شركة - بعد ما انقبض"), H_ORANGE), s(total, H_BLUE), s(L("Payments", "عدد الدفعات"), H_BLUE))
+        val s2 = Sheet(L("By month", "حسب الشهر"), listOf(22, 18, 16, 20, 16, 12))
+        s2.row(s(L("Month", "الشهر"), H_BLUE), s(L("My spending", "مصروفي"), H_GREEN), s(L("Paid for the company", "مدفوع عن الشركة"), H_ORANGE),
+            s(L("Company, not paid back", "الشركة - لم يُستردّ"), H_ORANGE), s(L("Income", "الوارد"), H_BLUE), s(L("Movements", "عدد الحركات"), H_BLUE))
         val months = list.groupBy { T.ym(it.ts) }.toSortedMap()
-        for ((ym, es) in months) {
-            val p = es.filter { !it.company }.sumOf { it.amount }; val c = es.filter { it.company }.sumOf { it.amount }
-            s2.row(s(T.monthYear(ym)), n(p), n(c), n(es.filter { it.company && !it.reimbursed }.sumOf { it.amount }), n(p + c), n(es.size.toLong()))
+        val spendByMonth = book.spends.groupBy { T.ym(it.tx.ts) }
+        var tp = 0L; var tc = 0L; var tOwed = 0L; var ti = 0L
+        for ((ym, ts) in months) {
+            val sp = spendByMonth[ym] ?: emptyList()
+            val p = sp.filter { !it.tx.company }.sumOf { it.amount }; val c = sp.filter { it.tx.company }.sumOf { it.amount }
+            val o = ts.filter { it.type == EXP && it.company && !it.reimbursed }.sumOf { it.amount + it.fee }; val i = ts.filter { it.type == INC }.sumOf { it.amount }
+            tp += p; tc += c; tOwed += o; ti += i
+            s2.row(s(T.monthYear(ym)), n(p), n(c), n(o), n(i), n(ts.size.toLong()))
         }
         if (months.isNotEmpty()) {
             val e = months.size + 1
-            s2.row(s(total, TOT_TXT), f("SUM(B2:B$e)", list.filter { !it.company }.sumOf { it.amount }), f("SUM(C2:C$e)", list.filter { it.company }.sumOf { it.amount }),
-                f("SUM(D2:D$e)", list.filter { it.company && !it.reimbursed }.sumOf { it.amount }), f("SUM(E2:E$e)", list.sumOf { it.amount }), f("SUM(F2:F$e)", list.size.toLong()))
+            s2.row(s(total, TOT_TXT), f("SUM(B2:B$e)", tp), f("SUM(C2:C$e)", tc), f("SUM(D2:D$e)", tOwed), f("SUM(E2:E$e)", ti), f("SUM(F2:F$e)", list.size.toLong()))
         }
 
-        // 3. by category (personal money only), this month and all time
+        // 3. my spending by group, this month and all time
         val nowYm = T.ym(now)
-        val s3 = Sheet(L("By category", "حسب التصنيف"), listOf(24, 20, 18, 12))
-        s3.row(s(L("Category", "التصنيف"), H_GREEN), s(T.monthYear(nowYm), H_BLUE), s(L("All time", "كل الفترة"), H_BLUE), s(L("Payments", "عدد الدفعات"), H_BLUE))
-        val pers = list.filter { !it.company }
-        val cats = Cats.all.map { c -> Triple(c, pers.filter { it.cat == c.key && T.ym(it.ts) == nowYm }.sumOf { it.amount }, pers.filter { it.cat == c.key }) }
-            .filter { it.third.isNotEmpty() }.sortedByDescending { t -> t.third.sumOf { it.amount } }
-        for ((c, m, es) in cats) s3.row(s(c.emoji + " " + c.label), n(m), n(es.sumOf { it.amount }), n(es.size.toLong()))
-        if (cats.isNotEmpty()) {
-            val e = cats.size + 1
-            s3.row(s(total, TOT_TXT), f("SUM(B2:B$e)", cats.sumOf { it.second }), f("SUM(C2:C$e)", pers.sumOf { it.amount }), f("SUM(D2:D$e)", pers.size.toLong()))
+        val s3 = Sheet(L("By group", "حسب التصنيف"), listOf(28, 20, 18, 12))
+        s3.row(s(L("Group", "التصنيف"), H_GREEN), s(T.monthYear(nowYm), H_BLUE), s(L("All time", "كل الفترة"), H_BLUE), s(L("Movements", "عدد الحركات"), H_BLUE))
+        val byGroup = book.personal.groupBy { it.group }.entries.sortedByDescending { e -> e.value.sumOf { it.amount } }
+        for ((g, sp) in byGroup) s3.row(s(book.groupName(g)), n(sp.filter { T.ym(it.tx.ts) == nowYm }.sumOf { it.amount }), n(sp.sumOf { it.amount }), n(sp.size.toLong()))
+        if (byGroup.isNotEmpty()) {
+            val e = byGroup.size + 1
+            s3.row(s(total, TOT_TXT), f("SUM(B2:B$e)", book.personal.filter { T.ym(it.tx.ts) == nowYm }.sumOf { it.amount }), f("SUM(C2:C$e)", book.personal.sumOf { it.amount }), f("SUM(D2:D$e)", book.personal.size.toLong()))
         }
 
-        // 4. company money
-        val s4 = Sheet(L("Company", "الشركة"), listOf(13, 14, 34, 20, 14, 15))
-        s4.row(s(L("Date", "التاريخ"), H_BLUE), s(L("Amount ($CUR)", "المبلغ ($CUR)"), H_BLUE), s(L("What", "شو"), H_BLUE), s(L("Category", "التصنيف"), H_GREEN),
-            s(L("Reimbursed", "انقبض"), H_ORANGE), s(L("Reimbursed on", "تاريخ القبض"), H_ORANGE))
-        val comp = list.filter { it.company }.sortedWith(compareBy<Expense> { it.reimbursed }.thenBy { it.ts })
-        for (e in comp) s4.row(d(Math.floor(serial(e.ts)), DATE), n(e.amount), s(e.note), s(Cats.get(e.cat).label), s(if (e.reimbursed) yes else no),
-            if (e.reimbursed && e.reimbTs > 0) d(Math.floor(serial(e.reimbTs)), DATE) else s(""))
-        s4.filterCols = 6
+        // 4. by party: what was paid to each, what came from each
+        val s4 = Sheet(L("By party", "حسب الجهة"), listOf(26, 26, 18, 18, 18, 12))
+        s4.row(s(L("Party", "الجهة"), H_BLUE), s(L("Group", "التصنيف"), H_GREEN), s(T.monthYear(nowYm), H_BLUE), s(L("Paid, all time", "المدفوع - كل الفترة"), H_BLUE),
+            s(L("Received, all time", "الوارد - كل الفترة"), H_BLUE), s(L("Movements", "عدد الحركات"), H_BLUE))
+        val byParty = list.filter { it.party != 0L && it.type != TRF }.groupBy { it.party }.entries.sortedByDescending { e -> e.value.filter { it.type == EXP }.sumOf { it.amount } }
+        for ((pid, ts) in byParty) {
+            val p = book.party(pid) ?: continue
+            s4.row(s(p.name), s(book.groupName(p.group)), n(ts.filter { it.type == EXP && T.ym(it.ts) == nowYm }.sumOf { it.amount }), n(ts.filter { it.type == EXP }.sumOf { it.amount }),
+                n(ts.filter { it.type == INC }.sumOf { it.amount }), n(ts.size.toLong()))
+        }
+
+        // 5. accounts
+        val s5 = Sheet(L("Accounts", "الحسابات"), listOf(22, 18, 18, 18, 18))
+        s5.row(s(L("Account", "الحساب"), H_BLUE), s(L("Opening balance", "الرصيد الافتتاحي"), H_BLUE), s(L("In", "الداخل"), H_GREEN), s(L("Out", "الخارج"), H_ORANGE), s(L("Balance", "الرصيد"), H_BLUE))
+        var tb = 0L
+        for (a in book.accounts) {
+            val inn = list.filter { (it.type == INC && it.acc == a.id) || (it.type == TRF && it.toAcc == a.id) }.sumOf { it.amount }
+            val outt = list.filter { it.type != INC && it.acc == a.id }.sumOf { it.amount + it.fee }
+            val r = s5.rows.size + 1
+            tb += a.opening + inn - outt
+            s5.row(s(a.label), n(a.opening), n(inn), n(outt), f("B$r+C$r-D$r", a.opening + inn - outt, NUM))
+        }
+        s5.row(s(total, TOT_TXT), blank(), blank(), blank(), f("SUM(E2:E${book.accounts.size + 1})", tb))
+
+        // 6. company money
+        val s6 = Sheet(L("Company", "الشركة"), listOf(13, 14, 26, 26, 16, 15))
+        s6.row(s(L("Date", "التاريخ"), H_BLUE), s(L("Amount $cur", "المبلغ $cur"), H_BLUE), s(L("What", "البيان"), H_BLUE), s(L("Group", "التصنيف"), H_GREEN),
+            s(L("Reimbursed", "تم الاسترداد"), H_ORANGE), s(L("Reimbursed on", "تاريخ الاسترداد"), H_ORANGE))
+        val comp = list.filter { it.type == EXP && it.company }.sortedWith(compareBy<Tx> { it.reimbursed }.thenBy { it.ts })
+        for (t in comp) s6.row(d(Math.floor(serial(t.ts)), DATE), n(t.amount + t.fee), s(book.title(t) + if (t.note.isNotEmpty() && t.party != 0L) " · " + t.note else ""), s(book.groupName(t.group)),
+            s(if (t.reimbursed) yes else no), if (t.reimbursed && t.reimbTs > 0) d(Math.floor(serial(t.reimbTs)), DATE) else s(""))
         if (comp.isNotEmpty()) {
             val e = comp.size + 1
-            s4.row(s(L("Total spent for the company", "مجموع مدفوعات الشركة"), TOT_TXT), f("SUM(B2:B$e)", comp.sumOf { it.amount }), blank(), blank(), blank(), blank())
-            s4.row(s(L("Still to get back", "بعد بدي إقبض"), TOT_TXT), f("SUMIF(E2:E$e,\"${esc(no)}\",B2:B$e)", comp.filter { !it.reimbursed }.sumOf { it.amount }), blank(), blank(), blank(), blank())
+            s6.row(s(L("Total paid for the company", "مجموع المدفوع عن الشركة"), TOT_TXT), f("SUM(B2:B$e)", comp.sumOf { it.amount + it.fee }), blank(), blank(), blank(), blank())
+            s6.row(s(L("Still to get back", "المتبقي للاسترداد"), TOT_TXT), f("SUMIF(E2:E$e,\"${esc(no)}\",B2:B$e)", comp.filter { !it.reimbursed }.sumOf { it.amount + it.fee }), blank(), blank(), blank(), blank())
         }
 
-        val sheets = listOf(s1, s2, s3, s4)
+        val sheets = listOf(s1, s2, s3, s4, s5, s6)
         val head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
         ZipOutputStream(out).use { z ->
             fun put(name: String, body: String) { z.putNextEntry(ZipEntry(name)); z.write((head + body).toByteArray(Charsets.UTF_8)); z.closeEntry() }
