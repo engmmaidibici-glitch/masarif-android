@@ -55,7 +55,9 @@ class ShareActivity : Activity() {
         val now = System.currentTimeMillis()
         val key = Prefs.apiKey(this)
         val numbers = Prefs.myNumbers(this)
-        val groups = Match.groupNames(db.book())
+        val book0 = db.book()
+        val groups = Match.groupNames(book0)
+        val accIds = Match.accountIds(book0)
         Thread {
             var items: List<Reader.Item> = emptyList()
             var error = ""
@@ -63,7 +65,7 @@ class ShareActivity : Activity() {
                 if (text.isNotEmpty()) items = Reader.local(text, now)                    // the SMS of Orange: read on the phone
                 if (items.isEmpty() && key.isNotEmpty()) {
                     if (text.isNotEmpty()) parts.add(Reader.Part(null, "", text))
-                    items = Reader.remote(key, parts, numbers, groups, now)
+                    items = Reader.remote(key, parts, numbers, groups, now, accIds)
                 }
             } catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
             runOnUiThread { if (!isFinishing && !isDestroyed) done(items, error, text, key.isEmpty()) }

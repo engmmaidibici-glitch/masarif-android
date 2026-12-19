@@ -1041,7 +1041,7 @@ class MainActivity : Activity() {
     private fun editAccount(a: Account) {
         val pct = if (a.feeBp > 0) (a.feeBp / 100.0).toString().removeSuffix(".0") + "%" + (if (a.feeFree > 0) L(" above ", " فوق ") + money(a.feeFree) else "") else L("none", "لا شيء")
         choose(a.label, listOf(L("Rename", "تغيير الاسم"), L("Opening balance: ", "الرصيد الافتتاحي: ") + money(a.opening), L("Fee when money leaves it: ", "رسوم الخروج منه: ") + pct,
-            L("Match the real balance", "مطابقة الرصيد الفعلي"), L("Delete", "حذف"))) { which ->
+            L("Match the real balance", "مطابقة الرصيد الفعلي"), L("Its numbers on receipts: ", "أرقامه في الوصولات: ") + a.ids.ifEmpty { "—" }, L("Delete", "حذف"))) { which ->
             when (which) {
                 0 -> askText(L("Rename the account", "تغيير اسم الحساب"), L("Name", "الاسم"), a.label, false) { name -> if (name.isNotEmpty()) { db.saveAccount(a.id, name.take(30), a.color, a.opening); reload() } }
                 1 -> askText(L("Opening balance of ", "الرصيد الافتتاحي لـ ") + a.label, L("What was on it before the first movement here", "المبلغ الموجود فيه قبل أول حركة مسجَّلة هنا"), if (a.opening > 0) a.opening.toString() else "", true) { v ->
@@ -1061,6 +1061,11 @@ class MainActivity : Activity() {
                         toast(if (diff == 0L) L("It already matches", "الرصيد مطابق أصلًا") else L("Corrected by ", "تم التصحيح بمقدار ") + (if (diff > 0) "+" else "−") + money(Math.abs(diff)))
                         reload()
                     }
+                }
+                4 -> askText(L("Numbers of ", "أرقام ") + a.label, if (a.isCard) L("The last 4 digits of the card, never the whole number", "آخر 4 أرقام من البطاقة، لا الرقم كاملًا") else L("Its phone number, its alias at the bank. A space between.", "رقم الهاتف والـ alias لدى البنك، بينها مسافة"), a.ids, false) { v ->
+                    // A card keeps 4 digits only, whatever is typed.
+                    val parts = v.split(Regex("[\\s,;]+")).map { it.trim() }.filter { it.isNotEmpty() }.map { p -> val d = p.filter { it.isDigit() }; if (a.isCard || (d.length == 16 && d.length == p.length && d.startsWith("4"))) d.takeLast(4) else if (d.length == p.length && d.length <= 13) Reader.digits(p) else p.take(40) }.filter { it.length >= 4 }.distinct().take(6)
+                    db.setAccountIds(a.id, parts.joinToString(" ")); reload()
                 }
                 else -> if (db.deleteAccount(a.id)) reload() else toast(L("This account has movements, so it stays. Delete or move them first.", "لهذا الحساب حركات مسجَّلة فلا يمكن حذفه. احذفها أو انقلها أولًا."))
             }

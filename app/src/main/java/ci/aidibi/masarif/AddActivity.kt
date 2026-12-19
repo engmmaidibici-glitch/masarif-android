@@ -212,7 +212,8 @@ class AddActivity : Activity() {
         amount.setText(x.amount.toString())
         fee.setText(if (x.fee > 0 && type != INC) x.fee.toString() else "")
         settingFee = false
-        feeAuto = x.fee == 0L && x.ref.isEmpty()   // a receipt's own fee, even zero, is the truth; a sentence leaves it to the rule
+        // A receipt's own fee, even zero, is the truth; a sentence leaves it to the rule. Loading one's own card shows no fee on its receipt.
+        feeAuto = x.fee == 0L && x.ref.isEmpty() && !(type == TRF && x.toService.endsWith("_card"))
         if (x.note.isNotEmpty()) note.setText(x.note)
         draw()
         autoFee()

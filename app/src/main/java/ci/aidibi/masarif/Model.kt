@@ -16,7 +16,9 @@ const val INC = 1
 const val TRF = 2
 
 data class Account(val id: Long, val key: String, val name: String, val color: Int, val opening: Long,
-                   val feeBp: Int = 0, val feeFree: Long = 0, val feeStep: Int = 1) {
+                   val feeBp: Int = 0, val feeFree: Long = 0, val feeStep: Int = 1, val ids: String = "") {
+    /** ids: what a receipt can name this account by: its phone number, its alias at the bank, the last 4 digits of a card. One space between. Never a whole card number. */
+    val isCard: Boolean get() = key.startsWith("card_") || name.lowercase(Locale.ROOT).contains("visa")
     /**
      * What the operator takes when this amount leaves the account. feeBp: hundredths of a percent (100 = 1%).
      * feeFree: the part of the amount that costs nothing. feeStep: the fee goes up to the next multiple of it.
@@ -272,7 +274,19 @@ object Match {
         val s = service.lowercase(Locale.ROOT)
         if (s.isEmpty() || s == "other") return 0L
         if (s == "cash") return book.accounts.firstOrNull { it.key == "cash" }?.id ?: 0L
-        return book.accounts.firstOrNull { it.name.lowercase(Locale.ROOT).contains(s) }?.id ?: 0L
+        // The prepaid Visa card of a wallet is an account of its own, with its own balance.
+        if (s.endsWith("_card")) {
+            val w = s.removeSuffix("_card")
+            return (book.accounts.firstOrNull { it.key == "card_$w" } ?: book.accounts.firstOrNull { it.isCard && it.name.lowercase(Locale.ROOT).contains(w) })?.id ?: 0L
+        }
+        return (book.accounts.firstOrNull { !it.isCard && it.name.lowercase(Locale.ROOT).contains(s) } ?: book.accounts.firstOrNull { it.name.lowercase(Locale.ROOT).contains(s) })?.id ?: 0L
+    }
+
+    /** What is sent with a receipt so the reader can tell the person's accounts apart: the service word of each, and the numbers it goes by. */
+    fun accountIds(book: Book): String = book.accounts.filter { it.ids.isNotEmpty() }.joinToString("; ") { a ->
+        val n = a.name.lowercase(Locale.ROOT)
+        val w = listOf("wave", "orange", "mtn", "bni").firstOrNull { n.contains(it) || a.key.endsWith(it) }
+        (if (w == null) a.label else if (a.isCard) w + "_card" else w) + " = " + a.ids
     }
 
     fun party(book: Book, name: String, phone: String, type: Int): Long {
