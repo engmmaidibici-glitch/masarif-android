@@ -49,7 +49,7 @@ object Session {
     fun visible(ctx: Context): Boolean = !Prefs.lock(ctx) || open
 }
 
-class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 5) {
+class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 6) {
 
     companion object {
         @Volatile private var inst: Db? = null
@@ -72,10 +72,11 @@ class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "
         fees(db)
     }
 
-    /** The fees the person's receipts show: the bank 0.8% above 8,000, the wallets 1% rounded up to 5. Each can be changed in Settings. */
+    /** The fees the person's receipts show: the bank 0.8% above 8,000; Wave 1% rounded up to 5; Orange 1% to the franc (MTN taken as Orange until a receipt says otherwise). Each can be changed in Settings. */
     private fun fees(db: SQLiteDatabase) {
         db.execSQL("UPDATE acc SET fee_bp = 80, fee_free = 8000, fee_step = 1 WHERE name LIKE 'BNI%'")
-        db.execSQL("UPDATE acc SET fee_bp = 100, fee_free = 0, fee_step = 5 WHERE name LIKE 'Wave%' OR name LIKE 'Orange%' OR name LIKE 'MTN%'")
+        db.execSQL("UPDATE acc SET fee_bp = 100, fee_free = 0, fee_step = 5 WHERE name LIKE 'Wave%'")       // 4,800 costs 50, not 48
+        db.execSQL("UPDATE acc SET fee_bp = 100, fee_free = 0, fee_step = 1 WHERE name LIKE 'Orange%' OR name LIKE 'MTN%'")   // 4,800 costs 48
     }
 
     /** Version 4: attachments, and family members who send their movements. */
@@ -120,8 +121,8 @@ class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "
             db.execSQL("ALTER TABLE party ADD COLUMN phones TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE party ADD COLUMN nofee INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE tx ADD COLUMN ref TEXT NOT NULL DEFAULT ''")
-            fees(db)
         }
+        if (oldVersion < 6) fees(db)
         if (oldVersion < 3) {
             // Version 3: a party is someone I pay, a source of income, or both. The ones that came with the app are payees.
             db.execSQL("ALTER TABLE party ADD COLUMN dir INTEGER NOT NULL DEFAULT 0")
