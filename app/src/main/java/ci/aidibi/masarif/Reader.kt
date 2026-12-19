@@ -108,7 +108,7 @@ A receipt from a wallet that says the money came by PI-SPI from the owner's bank
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             if (code !in 200..299) {
                 val why = try { JSONObject(text).getJSONObject("error").optString("message") } catch (e: Exception) { "" }
-                throw RuntimeException(when (code) { 401 -> L("The API key is not accepted", "مفتاح API غير مقبول"); 429 -> L("Too many requests or no credit left", "طلبات كثيرة أو لا يوجد رصيد"); else -> "HTTP $code" } + if (why.isNotEmpty()) " · $why" else "")
+                throw RuntimeException(when (code) { 401 -> L("The API key has expired or is not valid. Make a new one in the Claude Console and paste it in Settings.", "مفتاح API منتهٍ أو غير صالح. أنشئ مفتاحًا جديدًا في Claude Console والصقه في الإعدادات."); 429 -> L("Too many requests or no credit left", "طلبات كثيرة أو لا يوجد رصيد"); else -> "HTTP $code" } + if (why.isNotEmpty()) " · $why" else "")
             }
             val blocks = JSONObject(text).getJSONArray("content")
             val sb = StringBuilder()

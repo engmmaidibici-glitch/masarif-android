@@ -224,7 +224,20 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    private fun go(t: Int) { tab = t; render() }
+    /** The tabs passed through, so Back returns to where the person was before it leaves the app. */
+    private val trail = ArrayList<Int>()
+
+    private fun go(t: Int) {
+        if (t != tab) { trail.remove(Integer.valueOf(t)); trail.add(tab); if (trail.size > 8) trail.removeAt(0) }
+        tab = t; render()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (trail.isNotEmpty()) { tab = trail.removeAt(trail.size - 1); render() }
+        else if (tab != 0) { tab = 0; render() }
+        else super.onBackPressed()
+    }
 
     private fun renderNav() {
         nav.removeAllViews()
@@ -335,6 +348,18 @@ class MainActivity : Activity() {
         top.addView(label("Masarif", 20f, pal.ink, true), lp(0, WRAP, 1f))
         top.addView(label("by Aidibi", 13f, pal.soft))
         col.addView(top, lp(MATCH, WRAP, l = dp(4), r = dp(4), b = dp(12)))
+
+        // the API key is about to stop working: say so before receipts stop being read
+        val exp = Prefs.keyExpiry(this)
+        if (exp != 0L && Prefs.apiKey(this).isNotEmpty() && exp - now < 7 * 86_400_000L) {
+            val days = ((T.dayStart(exp) - T.dayStart(now)) / 86_400_000L).toInt()
+            val text = if (days < 0) L("The Claude API key has expired. Make a new one in the Claude Console and paste it in Settings.", "انتهت صلاحية مفتاح Claude API. أنشئ مفتاحًا جديدًا في Claude Console والصقه في الإعدادات.")
+            else if (days == 0) L("The Claude API key expires today. Make a new one in the Claude Console.", "تنتهي صلاحية مفتاح Claude API اليوم. أنشئ مفتاحًا جديدًا في Claude Console.")
+            else L("The Claude API key expires in $days days. Make a new one in the Claude Console.", "تنتهي صلاحية مفتاح Claude API بعد $days يومًا. أنشئ مفتاحًا جديدًا في Claude Console.")
+            val warn = card(pal, pal.companySoft).apply { isClickable = true; setOnClickListener { go(4) } }
+            warn.addView(label("⚠ $text", 13.5f, pal.ink, true, 4))
+            col.addView(warn, lp(MATCH, WRAP, b = dp(12)))
+        }
 
         val hero = card(pal, pal.hero).apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
         hero.addView(label(L("My spending in ", "مصروفي في ") + T.monthName(s.ym), 14f, pal.onHeroSoft))
@@ -900,7 +925,18 @@ class MainActivity : Activity() {
         read.addView(label(L("In Wave, Max it or the bank's app, tap Share on a receipt and choose Masarif. An Orange SMS: hold it, Share, Masarif.", "في Wave أو Max it أو تطبيق البنك اضغط «مشاركة» على الوصل واختر Masarif. ولرسالة Orange: اضغط عليها مطوَّلًا ثم «مشاركة» ثم Masarif."), 13f, pal.soft, false, 5), lp(WRAP, WRAP, t = dp(6)))
         val key = Prefs.apiKey(this)
         manageRow(read, if (key.isEmpty()) pal.track else pal.plus, L("Claude API key", "مفتاح Claude API"), if (key.isEmpty()) L("not set", "غير مضبوط") else "••••" + key.takeLast(4)) {
-            askText(L("Claude API key", "مفتاح Claude API"), L("Paste the key from the Claude Console. Empty to remove it.", "الصق المفتاح من Claude Console. اتركه فارغًا لإزالته."), "", false) { v -> Prefs.setApiKey(this, v.trim()); render() }
+            askText(L("Claude API key", "مفتاح Claude API"), L("Paste the key from the Claude Console. Empty to remove it.", "الصق المفتاح من Claude Console. اتركه فارغًا لإزالته."), "", false) { v -> Prefs.setApiKey(this, v.trim()); if (v.trim().isEmpty()) Prefs.setKeyExpiry(this, 0L); render() }
+        }
+        if (key.isNotEmpty()) {
+            val exp = Prefs.keyExpiry(this)
+            manageRow(read, if (exp != 0L && exp - now < 7 * 86_400_000L) pal.warn else pal.track, L("Key expires on", "تاريخ انتهاء المفتاح"), if (exp == 0L) L("not set", "غير مضبوط") else T.date(exp) + " " + Calendar.getInstance().apply { timeInMillis = exp }.get(Calendar.YEAR)) {
+                val c = Calendar.getInstance().apply { if (exp != 0L) timeInMillis = exp }
+                DatePickerDialog(this, { _, y, m, d -> Prefs.setKeyExpiry(this, Calendar.getInstance().apply { set(y, m, d, 12, 0, 0) }.timeInMillis); render() },
+                    c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply {
+                    setTitle(L("The expiry date shown in the Claude Console", "تاريخ الانتهاء الظاهر في Claude Console"))
+                    setButton(android.content.DialogInterface.BUTTON_NEUTRAL, L("None", "بلا تاريخ")) { _, _ -> Prefs.setKeyExpiry(this@MainActivity, 0L); render() }
+                }.show()
+            }
         }
         manageRow(read, pal.track, L("My own numbers", "أرقامي أنا"), Prefs.myNumbers(this).ifEmpty { "—" }) {
             askText(L("My own numbers", "أرقامي أنا"), L("So a receipt knows which side is you", "ليُعرف في الوصل أيّ طرف هو أنت"), Prefs.myNumbers(this), false) { v ->

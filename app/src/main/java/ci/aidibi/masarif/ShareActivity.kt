@@ -99,7 +99,28 @@ class ShareActivity : Activity() {
         if (items.size == 1) {
             val one = items[0]
             val old = db.byRef(one.ref)
-            if (old == null) { sheet(one, ""); return }
+            if (old == null) {
+                // No receipt of this number yet. It may still be a movement typed by hand: same amount, within a day and a half. Ask.
+                val twin = db.book().let { b -> b.txs.filter { t -> t.owner == 0L && t.ref.isEmpty() && t.type == one.type && Math.abs(t.ts - one.ts) < 36 * 3_600_000L &&
+                    (t.amount == one.amount || t.amount + t.fee == one.amount + one.fee || t.amount == one.amount + one.fee) }.minByOrNull { t -> Math.abs(t.ts - one.ts) }?.let { t -> b to t } }
+                if (twin == null) { sheet(one, ""); return }
+                val (b, t) = twin
+                AlertDialog.Builder(this).setTitle(L("Is it this movement?", "هل هو وصل هذه الحركة؟"))
+                    .setMessage(b.title(t) + " · " + money(t.amount) + " " + CUR + "\n" + T.full(t.ts) + "\n\n" + L("You typed a movement of the same amount. Attach the receipt to it, or record a new one?", "سجّلتَ يدويًّا حركة بالمبلغ نفسه. هل تُرفق الوصل بها أم تسجّل حركة جديدة؟"))
+                    .setPositiveButton(L("Attach to it", "إرفاق بها")) { _, _ ->
+                        handed = true
+                        for (f in files) db.addAtt(t.id, f.substringBefore('|').toInt(), f.substringAfter('|'))
+                        // The receipt knows better: its number, its fee, and the amount without the fee.
+                        val fee = if (t.type == INC) 0L else if (one.fee > 0) one.fee else t.fee
+                        db.updateTx(t.copy(ref = one.ref, fee = fee, amount = if (t.type != INC && one.fee > 0 && t.amount == one.amount + one.fee) one.amount else t.amount))
+                        say(L("Receipt attached", "تم إرفاق الوصل"))
+                        Widget.refresh(this); finish()
+                    }
+                    .setNeutralButton(L("New movement", "حركة جديدة")) { _, _ -> sheet(one, "") }
+                    .setNegativeButton(L("Cancel", "إلغاء")) { _, _ -> finish() }
+                    .setOnCancelListener { finish() }.show()
+                return
+            }
             // The same receipt, or the other receipt of the same transfer: one movement, and this file joins it.
             val book = db.book()
             AlertDialog.Builder(this).setTitle(L("Already recorded", "مسجَّلة من قبل"))

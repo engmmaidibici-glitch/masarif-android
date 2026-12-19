@@ -32,6 +32,9 @@ object Prefs {
     /** The person's own Claude API key, for reading receipts. It stays in the app's private storage on this phone. */
     fun apiKey(ctx: Context): String = sp(ctx).getString("api_key", "") ?: ""
     fun setApiKey(ctx: Context, v: String) { sp(ctx).edit().putString("api_key", v).apply() }
+    /** The day the key stops working, as the person read it in the Console (0: not told). The app only warns by it. */
+    fun keyExpiry(ctx: Context): Long = sp(ctx).getLong("key_expiry", 0L)
+    fun setKeyExpiry(ctx: Context, v: Long) { sp(ctx).edit().putLong("key_expiry", v).apply() }
     fun myNumbers(ctx: Context): String = sp(ctx).getString("my_numbers", "") ?: ""
     fun setMyNumbers(ctx: Context, v: String) { sp(ctx).edit().putString("my_numbers", v).apply() }
     /** What tells this phone apart when its movements are sent to a parent. */
