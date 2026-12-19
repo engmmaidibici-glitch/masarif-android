@@ -22,6 +22,7 @@ class FilesProvider : ContentProvider() {
         fun uri(kind: String, name: String): Uri = Uri.parse("content://$AUTH/$kind/" + Uri.encode(name))
         fun mime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
             "jpg", "jpeg" -> "image/jpeg"
+            "pdf" -> "application/pdf"
             "m4a" -> "audio/mp4"
             "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             "zip" -> "application/zip"

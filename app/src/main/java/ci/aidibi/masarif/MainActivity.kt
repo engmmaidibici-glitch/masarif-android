@@ -894,6 +894,22 @@ class MainActivity : Activity() {
         }, lp(WRAP, WRAP, t = dp(12)))
         col.addView(lock, lp(MATCH, WRAP, t = dp(12)))
 
+        // reading receipts
+        val read = card(pal)
+        read.addView(section(L("Reading receipts", "قراءة الوصولات")))
+        read.addView(label(L("In Wave, Max it or the bank's app, tap Share on a receipt and choose Masarif. An Orange SMS: hold it, Share, Masarif.", "في Wave أو Max it أو تطبيق البنك اضغط «مشاركة» على الوصل واختر Masarif. ولرسالة Orange: اضغط عليها مطوَّلًا ثم «مشاركة» ثم Masarif."), 13f, pal.soft, false, 5), lp(WRAP, WRAP, t = dp(6)))
+        val key = Prefs.apiKey(this)
+        manageRow(read, if (key.isEmpty()) pal.track else pal.plus, L("Claude API key", "مفتاح Claude API"), if (key.isEmpty()) L("not set", "غير مضبوط") else "••••" + key.takeLast(4)) {
+            askText(L("Claude API key", "مفتاح Claude API"), L("Paste the key from the Claude Console. Empty to remove it.", "الصق المفتاح من Claude Console. اتركه فارغًا لإزالته."), "", false) { v -> Prefs.setApiKey(this, v.trim()); render() }
+        }
+        manageRow(read, pal.track, L("My own numbers", "أرقامي أنا"), Prefs.myNumbers(this).ifEmpty { "—" }) {
+            askText(L("My own numbers", "أرقامي أنا"), L("So a receipt knows which side is you", "ليُعرف في الوصل أيّ طرف هو أنت"), Prefs.myNumbers(this), false) { v ->
+                Prefs.setMyNumbers(this, v.split(Regex("[\\s,;]+")).map { Reader.digits(it) }.filter { it.length >= 8 }.distinct().joinToString(" ")); render()
+            }
+        }
+        read.addView(label(L("With a key, each receipt you share is sent to Anthropic to be read. Without one, only Orange SMS are read, on the phone; other receipts are attached for you to fill in.", "مع المفتاح يُرسَل كل وصل تشاركه إلى Anthropic لقراءته. ودونه تُقرأ رسائل Orange فقط على الهاتف، وتُرفَق بقية الوصولات لتُدخلها يدويًّا."), 12.5f, pal.soft, false, 6), lp(WRAP, WRAP, t = dp(6)))
+        col.addView(read, lp(MATCH, WRAP, t = dp(12)))
+
         // accounts
         val accounts = card(pal)
         accounts.addView(section(L("Accounts", "الحسابات")))
@@ -909,7 +925,7 @@ class MainActivity : Activity() {
         // parties
         val parties = card(pal)
         parties.addView(section(L("Parties: who I pay or who pays me", "الجهات: من أدفع لهم أو من يدفعون لي")))
-        for (p in book.parties) manageRow(parties, book.groupColor(p.group), p.name, if (p.dir == 2) L("income", "وارد") else book.groupName(p.group) + if (p.dir == 0) " · " + L("both", "دفع ووارد") else "") { editParty(p) }
+        for (p in book.parties) manageRow(parties, book.groupColor(p.group), p.name + (if (p.phones.isNotEmpty()) " ☎" else ""), if (p.dir == 2) L("income", "وارد") else book.groupName(p.group) + if (p.dir == 0) " · " + L("both", "دفع ووارد") else "") { editParty(p) }
         addButton(parties, L("Party", "جهة")) {
             askText(L("New party", "جهة جديدة"), L("Name: Ali, CIE, Netflix…", "الاسم: علي، CIE، Netflix…"), "", false) { name ->
                 if (name.isNotEmpty()) pickDir(name) { dir ->
@@ -987,11 +1003,28 @@ class MainActivity : Activity() {
     }
 
     private fun editAccount(a: Account) {
-        choose(a.label, listOf(L("Rename", "تغيير الاسم"), L("Opening balance: ", "الرصيد الافتتاحي: ") + money(a.opening), L("Delete", "حذف"))) { which ->
+        val pct = if (a.feeBp > 0) (a.feeBp / 100.0).toString().removeSuffix(".0") + "%" + (if (a.feeFree > 0) L(" above ", " فوق ") + money(a.feeFree) else "") else L("none", "لا شيء")
+        choose(a.label, listOf(L("Rename", "تغيير الاسم"), L("Opening balance: ", "الرصيد الافتتاحي: ") + money(a.opening), L("Fee when money leaves it: ", "رسوم الخروج منه: ") + pct,
+            L("Match the real balance", "مطابقة الرصيد الفعلي"), L("Delete", "حذف"))) { which ->
             when (which) {
                 0 -> askText(L("Rename the account", "تغيير اسم الحساب"), L("Name", "الاسم"), a.label, false) { name -> if (name.isNotEmpty()) { db.saveAccount(a.id, name.take(30), a.color, a.opening); reload() } }
                 1 -> askText(L("Opening balance of ", "الرصيد الافتتاحي لـ ") + a.label, L("What was on it before the first movement here", "المبلغ الموجود فيه قبل أول حركة مسجَّلة هنا"), if (a.opening > 0) a.opening.toString() else "", true) { v ->
-                    db.saveAccount(a.id, a.name, a.color, if (v.isEmpty()) 0L else (parseAmount(v) ?: 0L)); reload()
+                    db.setOpening(a.id, if (v.isEmpty()) 0L else (parseAmount(v) ?: 0L)); reload()
+                }
+                2 -> askText(L("Fee of ", "رسوم ") + a.label, L("Percent, like 1 or 0.8. 0 for none.", "نسبة مئوية مثل 1 أو 0.8، و0 لإلغائها."), if (a.feeBp > 0) (a.feeBp / 100.0).toString().removeSuffix(".0") else "", false) { v ->
+                    val bp = Math.round((v.replace(',', '.').replace("%", "").trim().toDoubleOrNull() ?: 0.0) * 100).toInt().coerceIn(0, 2000)
+                    askText(L("Part of the amount with no fee", "الجزء المُعفى من الرسوم"), L("0 if the fee is on the whole amount", "0 إذا كانت الرسوم على كامل المبلغ"), if (a.feeFree > 0) a.feeFree.toString() else "", true) { free ->
+                        db.setAccountFee(a.id, bp, if (free.isEmpty()) 0L else (parseAmount(free) ?: 0L), a.feeStep); reload()
+                    }
+                }
+                3 -> askText(L("Real balance of ", "الرصيد الفعلي لـ ") + a.label, L("What the account shows right now", "ما يظهر في الحساب الآن"), "", true) { v ->
+                    val real = if (v.isEmpty()) null else if (v.trim() == "0") 0L else parseAmount(v)
+                    if (real != null) {
+                        val diff = real - book.balance(a.id)
+                        db.setOpening(a.id, a.opening + diff)
+                        toast(if (diff == 0L) L("It already matches", "الرصيد مطابق أصلًا") else L("Corrected by ", "تم التصحيح بمقدار ") + (if (diff > 0) "+" else "−") + money(Math.abs(diff)))
+                        reload()
+                    }
                 }
                 else -> if (db.deleteAccount(a.id)) reload() else toast(L("This account has movements, so it stays. Delete or move them first.", "لهذا الحساب حركات مسجَّلة فلا يمكن حذفه. احذفها أو انقلها أولًا."))
             }
@@ -1006,12 +1039,17 @@ class MainActivity : Activity() {
     }
 
     private fun editParty(p: Party) {
-        choose(p.name, listOf(L("Rename", "تغيير الاسم"), L("Group: ", "التصنيف: ") + book.groupName(p.group), L("See its movements", "عرض حركاتها"), L("Shows for: ", "تظهر في: ") + dirNames()[p.dir], L("Delete", "حذف"))) { which ->
+        choose(p.name, listOf(L("Rename", "تغيير الاسم"), L("Group: ", "التصنيف: ") + book.groupName(p.group), L("See its movements", "عرض حركاتها"), L("Shows for: ", "تظهر في: ") + dirNames()[p.dir],
+            L("Phone numbers: ", "أرقام الهاتف: ") + p.phones.ifEmpty { "—" }, if (p.noFee) L("No fee on payments to it ✓", "بدون رسوم عند الدفع لها ✓") else L("Fee applies on payments to it", "تُحتسب الرسوم عند الدفع لها"), L("Delete", "حذف"))) { which ->
             when (which) {
                 0 -> askText(L("Rename the party", "تغيير اسم الجهة"), L("Name", "الاسم"), p.name, false) { name -> if (name.isNotEmpty()) { db.saveParty(p.id, name.take(40), p.group, p.dir); reload() } }
                 1 -> pickGroup(L("Group of ", "تصنيف ") + p.name) { g -> db.saveParty(p.id, p.name, g, p.dir); reload() }
                 2 -> { clearFilter(); fParty = p.id; fPeriod = 5; go(1) }
                 3 -> pickDir(p.name) { dir -> db.saveParty(p.id, p.name, p.group, dir); reload() }
+                4 -> askText(L("Phone numbers of ", "أرقام هاتف ") + p.name, L("One or more, a space between", "رقم أو أكثر، بينها مسافة"), p.phones, false) { v ->
+                    db.setPartyPhones(p.id, v.split(Regex("[\\s,;]+")).map { Reader.digits(it) }.filter { it.length >= 8 }.distinct().joinToString(" ")); reload()
+                }
+                5 -> { db.setPartyNoFee(p.id, !p.noFee); reload() }
                 else -> AlertDialog.Builder(this).setTitle(L("Delete ", "حذف ") + p.name + L("?", "؟"))
                     .setMessage(L("Its movements stay, with its name as their note.", "تبقى حركاتها محفوظة ويُكتب اسمها في الملاحظة."))
                     .setPositiveButton(L("Delete", "حذف")) { _, _ -> db.deleteParty(p); reload() }

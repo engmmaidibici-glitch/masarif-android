@@ -15,7 +15,18 @@ const val EXP = 0
 const val INC = 1
 const val TRF = 2
 
-data class Account(val id: Long, val key: String, val name: String, val color: Int, val opening: Long) {
+data class Account(val id: Long, val key: String, val name: String, val color: Int, val opening: Long,
+                   val feeBp: Int = 0, val feeFree: Long = 0, val feeStep: Int = 1) {
+    /**
+     * What the operator takes when this amount leaves the account. feeBp: hundredths of a percent (100 = 1%).
+     * feeFree: the part of the amount that costs nothing. feeStep: the fee goes up to the next multiple of it.
+     * From the person's own receipts: the bank takes 0.8% of what is above 8,000; the wallets take 1%, rounded up to 5.
+     */
+    fun fee(amount: Long): Long {
+        if (feeBp <= 0 || amount <= feeFree) return 0L
+        val raw = (amount - feeFree) * feeBp / 10000.0
+        return if (feeStep > 1) (Math.ceil(raw / feeStep - 1e-9) * feeStep).toLong() else Math.round(raw)
+    }
     val label: String get() = if (name.isNotEmpty()) name else if (key == "cash") L("Cash", "نقدًا") else key
 }
 
@@ -24,7 +35,10 @@ data class Group(val id: Long, val key: String, val name: String, val color: Int
 }
 
 /** dir: 0 shows for payments and for income, 1 only when I pay, 2 only as a source of income. */
-data class Party(val id: Long, val name: String, val group: Long, val dir: Int = 0)
+data class Party(val id: Long, val name: String, val group: Long, val dir: Int = 0, val phones: String = "", val noFee: Boolean = false) {
+    /** phones: the numbers this party is known by, digits, one space between. A receipt that names only a number finds the party by it. */
+    fun hasPhone(p: String): Boolean = p.isNotEmpty() && phones.split(' ').contains(p)
+}
 
 /** One movement of money. type EXP: paid from acc. INC: received on acc. TRF: moved from acc to toAcc. fee: what the operator took, on top. */
 data class Tx(
@@ -51,6 +65,8 @@ data class Tx(
     val xParty: String = "",
     val xGroup: String = "",
     val xColor: Int = 0,
+    /** The reference printed on the receipt this came from: sharing the same receipt twice makes one movement, not two. */
+    val ref: String = "",
 )
 
 /** A photo (kind 0) or a voice note (kind 1) kept with a movement. file: its name in the app's own folder. */
@@ -248,4 +264,33 @@ class Summary(book: Book, now: Long) {
     val owedList: List<Tx> = book.txs.filter { it.type == EXP && it.company && !it.reimbursed }
     val owed: Long = owedList.sumOf { it.amount + it.fee }
     val companyMonth: Long = book.txs.filter { it.type == EXP && it.company && it.ts in month0 until next0 }.sumOf { it.amount + it.fee }
+}
+
+/** Finds, among the person's own accounts, parties and groups, what a receipt names in words. 0 when nothing fits. */
+object Match {
+    fun account(book: Book, service: String): Long {
+        val s = service.lowercase(Locale.ROOT)
+        if (s.isEmpty() || s == "other") return 0L
+        if (s == "cash") return book.accounts.firstOrNull { it.key == "cash" }?.id ?: 0L
+        return book.accounts.firstOrNull { it.name.lowercase(Locale.ROOT).contains(s) }?.id ?: 0L
+    }
+
+    fun party(book: Book, name: String, phone: String, type: Int): Long {
+        val pool = book.partiesFor(type)
+        pool.firstOrNull { it.hasPhone(phone) }?.let { return it.id }
+        book.parties.firstOrNull { it.hasPhone(phone) }?.let { return it.id }
+        val n = name.trim().lowercase(Locale.ROOT)
+        if (n.isEmpty()) return 0L
+        return pool.firstOrNull { it.name.lowercase(Locale.ROOT) == n }?.id ?: 0L
+    }
+
+    fun group(book: Book, hint: String, partyId: Long): Long {
+        book.party(partyId)?.let { if (it.group != 0L) return it.group }
+        val h = hint.trim().lowercase(Locale.ROOT)
+        if (h.isEmpty()) return book.otherGroup
+        return book.groups.firstOrNull { it.id != book.feeGroup && (it.key == h || it.label.lowercase(Locale.ROOT) == h || Defaults.groups.any { d -> d.key == it.key && d.en.lowercase(Locale.ROOT) == h }) }?.id ?: book.otherGroup
+    }
+
+    /** The group names sent with a receipt so the reader can suggest one. */
+    fun groupNames(book: Book): String = book.groups.filter { it.id != book.feeGroup }.joinToString(", ") { g -> Defaults.groups.firstOrNull { it.key == g.key }?.en ?: g.label }
 }

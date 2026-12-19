@@ -14,6 +14,7 @@ import java.io.InputStream
 object Media {
     const val IMAGE = 0
     const val AUDIO = 1
+    const val PDF = 2
     private var n = 0
 
     fun newName(ext: String): String = "a" + System.currentTimeMillis() + "_" + (n++) + "." + ext
@@ -60,5 +61,5 @@ object Media {
     fun importImage(ctx: Context, file: File): String? = importImage(ctx) { if (file.exists()) file.inputStream() else null }
 
     fun delete(ctx: Context, name: String) { File(Db.attDir(ctx), name).delete() }
-    fun label(kind: Int, index: Int): String = (if (kind == AUDIO) "🎙 " + L("Voice note ", "تسجيل صوتي ") else "🖼 " + L("Photo ", "صورة ")) + index
+    fun label(kind: Int, index: Int): String = (when (kind) { AUDIO -> "🎙 " + L("Voice note ", "تسجيل صوتي "); PDF -> "📄 " + L("Receipt ", "وصل "); else -> "🖼 " + L("Photo ", "صورة ") }) + index
 }
