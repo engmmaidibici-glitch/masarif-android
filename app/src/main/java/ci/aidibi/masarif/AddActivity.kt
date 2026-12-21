@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.MediaStore
 import java.io.File
 import android.graphics.Typeface
+import android.view.Gravity
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
@@ -42,6 +43,8 @@ class AddActivity : Activity() {
     private var group = 0L
     private var company = false
     private var ts = 0L
+    private var due = 0L            // a debt: the day agreed to pay it back, 0 when none
+    private var fromReceipt = false // filled from a shared receipt: what it says happened, whatever balance the app holds
 
     private lateinit var amount: EditText
     private lateinit var fee: EditText
@@ -51,6 +54,8 @@ class AddActivity : Activity() {
     private lateinit var partyBox: LinearLayout
     private lateinit var groupBox: LinearLayout
     private lateinit var kindBox: LinearLayout
+    private lateinit var debtBox: LinearLayout
+    private lateinit var dueBox: LinearLayout
     private lateinit var whenBox: LinearLayout
     private lateinit var attBox: LinearLayout
     // attachments as they stand on this sheet: "kind|file". added: files made here and not saved yet. gone: saved ones that the person took off.
@@ -70,9 +75,12 @@ class AddActivity : Activity() {
     private companion object { const val REQ_CAM = 21; const val REQ_PICK = 22; const val REQ_MIC = 23; const val CAM_TMP = "camera_tmp.jpg" }
 
     override fun onCreate(b: Bundle?) {
+        applyLook(true)
         super.onCreate(b)
         Prefs.load(this)
         pal = Pal(this)
+        // The sheet takes the app's own light or dark, not the phone's.
+        sheetBackground(pal)
         db = Db.get(this)
         book = db.book()
         val id = intent.getLongExtra("id", 0L)
@@ -82,7 +90,9 @@ class AddActivity : Activity() {
         type = b?.getInt("type") ?: e?.type ?: intent.getIntExtra("type", EXP)
         acc = b?.getLong("acc") ?: e?.acc ?: firstAcc
         toAcc = b?.getLong("toAcc") ?: e?.toAcc ?: 0L
-        party = b?.getLong("party") ?: e?.party ?: 0L
+        party = b?.getLong("party") ?: e?.party ?: intent.getLongExtra("party", 0L)
+        due = b?.getLong("due") ?: (if (e != null && (e.type == BOR || e.type == LEN)) e.reimbTs else 0L)
+        fromReceipt = b?.getBoolean("fromReceipt") ?: (e == null && intent.hasExtra("pre_json"))
         group = b?.getLong("group") ?: e?.group ?: book.otherGroup
         company = b?.getBoolean("company") ?: e?.company ?: intent.getBooleanExtra("company", false)
         ts = b?.getLong("ts") ?: e?.ts ?: System.currentTimeMillis()
@@ -96,6 +106,7 @@ class AddActivity : Activity() {
         build()
         if (b == null && e == null) {
             intent.getStringExtra("pre_note")?.let { note.setText(it) }
+            intent.getLongExtra("amount", 0L).let { if (it > 0) amount.setText(it.toString()) }
             intent.getStringExtra("pre_json")?.let { try { fill(Reader.Item.of(it)) } catch (x: Exception) { } }
         }
         if (b == null && e != null) {
@@ -114,6 +125,7 @@ class AddActivity : Activity() {
         out.putLong("group", group); out.putBoolean("company", company); out.putLong("ts", ts)
         out.putStringArrayList("atts", atts); out.putStringArrayList("added", added); out.putStringArrayList("gone", gone)
         out.putString("ref", ref); out.putString("preName", preName); out.putString("prePhone", prePhone); out.putLong("preBalance", preBalance); out.putBoolean("feeAuto", feeAuto)
+        out.putLong("due", due); out.putBoolean("fromReceipt", fromReceipt)
     }
 
     /** Leaving without saving: the photos and recordings made on this sheet go with it. */
@@ -138,13 +150,15 @@ class AddActivity : Activity() {
         val col = column(dp(20)).apply { layoutDirection = if (Lang.ar) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR }
         col.addView(label(if (editing == null) L("New movement", "حركة جديدة") else L("Edit movement", "تعديل الحركة"), 19f, pal.ink, true))
 
-        if (editing == null && Prefs.apiKey(this).isNotEmpty()) col.addView(pill("✨ " + L("Say it in a sentence", "اكتبها في جملة"), pal.accentSoft, pal.accent, 14f).apply { setOnClickListener { sentence() } }, lp(MATCH, WRAP, t = dp(12)))
+        if (editing == null && Prefs.apiKey(this).isNotEmpty()) col.addView(chipBtn(R.drawable.ic_spark, L("Say it in a sentence", "اكتبها في جملة"), pal.accent) { sentence() }.apply { background = shape(pal.accentSoft, dp(100).toFloat()); gravity = Gravity.CENTER }, lp(MATCH, WRAP, t = dp(12)))
 
         typeBox = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         col.addView(typeBox, lp(MATCH, WRAP, t = dp(14)))
+        debtBox = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        col.addView(debtBox, lp(MATCH, WRAP, t = dp(8)))
 
         val line = row()
-        amount = field("0", 28f, true).apply { inputType = InputType.TYPE_CLASS_NUMBER; imeOptions = EditorInfo.IME_ACTION_NEXT }
+        amount = field("0", 32f, true).apply { inputType = InputType.TYPE_CLASS_NUMBER; imeOptions = EditorInfo.IME_ACTION_NEXT; gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER }
         line.addView(amount, lp(0, WRAP, 1f))
         line.addView(label(CUR, 15f, pal.soft, true), lp(WRAP, WRAP, l = dp(12)))
         col.addView(line, lp(MATCH, WRAP, t = dp(12)))
@@ -175,6 +189,7 @@ class AddActivity : Activity() {
         kindBox = row().apply { background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         col.addView(kindBox, lp(MATCH, WRAP, t = dp(12)))
         whenBox = row(); col.addView(whenBox, lp(MATCH, WRAP, t = dp(12)))
+        dueBox = row(); col.addView(dueBox, lp(MATCH, WRAP))
         attBox = column(); col.addView(attBox, lp(MATCH, WRAP))
 
         val buttons = row()
@@ -189,7 +204,7 @@ class AddActivity : Activity() {
 
     /** While the person has not typed a fee, it is what the account's rule gives: 1% from a wallet, the bank's rate from the bank, nothing for a party marked "no fee". */
     private fun autoFee() {
-        if (!feeAuto || type == INC) return
+        if (!feeAuto || isIn(type)) return
         val a = parseAmount(amount.text.toString()) ?: 0L
         val f = if (type == EXP && book.party(party)?.noFee == true) 0L else book.acc(acc)?.fee(a) ?: 0L
         settingFee = true
@@ -246,49 +261,85 @@ class AddActivity : Activity() {
     }
 
     /** A segmented control: one of a few choices. */
-    private fun segments(box: LinearLayout, names: List<String>, selected: Int, tone: (Int) -> Int, pick: (Int) -> Unit) {
+    private fun segments(box: LinearLayout, names: List<String>, selected: Int, tone: (Int) -> Int, sp: Float = 14f, pick: (Int) -> Unit) {
         box.removeAllViews()
         names.forEachIndexed { i, name ->
             val on = i == selected
-            box.addView(pill(name, if (on) tone(i) else 0, if (on) inkOn(tone(i)) else pal.soft, 14f).apply {
-                setPadding(dp(6), dp(10), dp(6), dp(10)); setOnClickListener { pick(i) }
+            box.addView(pill(name, if (on) tone(i) else 0, if (on) inkOn(tone(i)) else pal.soft, sp).apply {
+                setPadding(dp(4), dp(10), dp(4), dp(10)); setOnClickListener { pick(i) }
             }, lp(0, WRAP, 1f))
         }
     }
 
-    /** A titled line of chips that scrolls sideways. A chip is (id, name, colour). */
-    private fun chips(box: LinearLayout, title: String, items: List<Triple<Long, String, Int>>, selected: Long, extra: TextView?, pick: (Long) -> Unit) {
+    private class Tile(val id: Long, val name: String, val icon: Int, val color: Int)
+
+    /** A small button with an icon: the date, the time, a tool. */
+    private fun chipBtn(iconRes: Int, text: String, tone: Int, click: () -> Unit): LinearLayout = row().apply {
+        background = shape(pal.bg, dp(100).toFloat()); setPadding(dp(12), dp(9), dp(14), dp(9)); isClickable = true; setOnClickListener { click() }
+        addView(icon(iconRes, tone, 16), lp(dp(16), dp(16)))
+        addView(label(text, 13.5f, tone, true), lp(WRAP, WRAP, l = dp(6)))
+    }
+
+    /** A titled row of small icon tiles: the most used ones, then More, which opens the whole list. The chosen one always shows. */
+    private fun tiles(box: LinearLayout, title: String, all: List<Tile>, selected: Long, extraName: String?, onExtra: (() -> Unit)?, pick: (Long) -> Unit) {
         box.addView(label(title, 12.5f, pal.soft, true), lp(WRAP, WRAP, t = dp(12), b = dp(6)))
-        val line = row()
-        if (extra != null) line.addView(extra, lp(WRAP, WRAP, r = dp(8)))
-        for ((id, name, color) in items) {
-            val on = id == selected
-            line.addView(pill(name, if (on) color else 0, if (on) inkOn(color) else pal.ink, 13.5f, if (on) 0 else color).apply {
-                setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { pick(id) }
-            }, lp(WRAP, WRAP, r = dp(8)))
+        val room = if (all.size <= 5 && extraName == null) 5 else 4
+        val shown = ArrayList(all.take(room))
+        val sel = all.firstOrNull { it.id == selected }
+        if (sel != null && shown.none { it.id == selected }) { shown.removeAt(shown.size - 1); shown.add(0, sel) }
+        val line = row().apply { gravity = Gravity.TOP }
+        fun cell(name: String, iconRes: Int, color: Int, on: Boolean, click: () -> Unit) {
+            val c = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = shape(if (on) pal.accentSoft else pal.bg, dp(14).toFloat(), if (on) pal.accent else 0, if (on) dp(2) else 0)
+                setPadding(dp(2), dp(8), dp(2), dp(7)); isClickable = true; setOnClickListener { click() }
+            }
+            c.addView(iconChip(pal, iconRes, color, 34, 17), lp(dp(34), dp(34)))
+            c.addView(label(name, 11.5f, pal.ink, on).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER; gravity = Gravity.CENTER }, lp(MATCH, WRAP, t = dp(5)))
+            line.addView(c, lp(0, WRAP, 1f, r = if (line.childCount < 4) dp(6) else 0))
         }
-        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(line) }, lp(MATCH, WRAP))
+        for (t in shown) cell(t.name, t.icon, t.color, t.id == selected) { pick(t.id) }
+        if (all.size > shown.size || extraName != null) cell(L("More", "المزيد"), R.drawable.ic_more, pal.soft, false) {
+            val names = ArrayList<String>()
+            if (extraName != null) names.add("+ $extraName")
+            names.addAll(all.map { it.name })
+            AlertDialog.Builder(this).setTitle(title).setItems(names.toTypedArray()) { _, which ->
+                if (extraName != null && which == 0) onExtra?.invoke() else pick(all[which - (if (extraName != null) 1 else 0)].id)
+            }.show()
+        }
+        // Always five columns wide, so a tile keeps its size with fewer of them.
+        while (line.childCount < 5) line.addView(View(this), lp(0, 1, 1f, r = if (line.childCount < 4) dp(6) else 0))
+        box.addView(line, lp(MATCH, WRAP))
+    }
+
+    private fun partyIcon(p: Party): Int = when (book.group(p.group)?.key) {
+        "bills" -> R.drawable.ic_receipt
+        "work" -> R.drawable.ic_building
+        "food", "shopping" -> R.drawable.ic_tag
+        else -> if (p.dir == 2) R.drawable.ic_building else R.drawable.ic_person
     }
 
     private fun draw() {
-        segments(typeBox, listOf(L("Expense", "مصروف"), L("Income", "وارد"), L("Transfer", "تحويل")), type,
-            { i -> if (i == INC) pal.plus else if (i == TRF) pal.company else pal.accent }) { i -> type = i; draw() }
+        segments(typeBox, listOf(L("Paid", "دفعت"), L("Received", "استلمت"), L("Moved", "حوّلت"), L("Debt", "دين")), if (isDebt(type)) 3 else type,
+            { i -> when (i) { 1 -> pal.plus; 2 -> pal.company; 3 -> pal.warn; else -> pal.accent } }) { i -> type = if (i == 3) (if (isDebt(type)) type else BOR) else i; draw(); autoFee() }
+        debtBox.visibility = if (isDebt(type)) View.VISIBLE else View.GONE
+        if (isDebt(type)) segments(debtBox, listOf(L("I borrowed", "اقترضتُ"), L("I lent", "أقرضتُ"), L("I paid back", "سدّدتُ"), L("Got back", "استرددتُ")), type - BOR, { pal.warn }, 12.5f) { i -> type = BOR + i; draw(); autoFee() }
 
-        val accounts = book.accounts.map { Triple(it.id, it.label, it.color) }
+        val use = book.txs.groupingBy { it.acc }.eachCount()
+        val accTiles = book.accounts.sortedByDescending { use[it.id] ?: 0 }.map { Tile(it.id, it.label, accIcon(it), it.color) }
         accBox.removeAllViews()
-        val accTitle = when (type) { INC -> L("Received on", "استلمته على"); TRF -> L("From my account", "من حسابي"); else -> L("Paid from", "دفعته من") }
-        chips(accBox, accTitle, accounts, acc, null) { picked -> acc = picked; draw(); autoFee() }
-        if (type == TRF) chips(accBox, L("To my account", "إلى حسابي"), accounts.filter { it.first != acc }, toAcc, null) { picked -> toAcc = picked; draw() }
-        fee.visibility = if (type == INC) View.GONE else View.VISIBLE
+        val accTitle = when (type) { INC, BOR, GOT -> L("Received on", "استلمته على"); TRF -> L("From my account", "من حسابي"); else -> L("Paid from", "دفعته من") }
+        tiles(accBox, accTitle, accTiles, acc, null, null) { picked -> acc = picked; if (toAcc == acc) toAcc = 0L; draw(); autoFee() }
+        if (type == TRF) tiles(accBox, L("To my account", "إلى حسابي"), accTiles.filter { it.id != acc }, toAcc, null, null) { picked -> toAcc = picked; draw() }
+        fee.visibility = if (isIn(type)) View.GONE else View.VISIBLE
 
         partyBox.removeAllViews()
         if (party != 0L && book.partiesFor(type).none { it.id == party }) party = 0L
         if (type != TRF && party == 0L && (preName.isNotEmpty() || prePhone.isNotEmpty()))
-            partyBox.addView(label(L("On the receipt: ", "في الوصل: ") + listOf(preName, prePhone).filter { it.isNotEmpty() }.joinToString(" · ") + L(". Choose who it is, or tap New.", ". اختر الجهة أو اضغط «جديدة»."), 13f, pal.warn, true, 3), lp(WRAP, WRAP, t = dp(12)))
+            partyBox.addView(label(L("On the receipt: ", "في الوصل: ") + listOf(preName, prePhone).filter { it.isNotEmpty() }.joinToString(" · ") + L(". Choose who it is, or More, then New.", ". اختر الجهة، أو «المزيد» ثم «جديدة»."), 13f, pal.warn, true, 3), lp(WRAP, WRAP, t = dp(12)))
         if (type != TRF) {
-            val add = pill("+ " + L("New", "جديدة"), pal.accentSoft, pal.accent, 13.5f).apply { setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { newParty() } }
-            chips(partyBox, if (type == INC) L("From whom", "من أيّ جهة") else L("To whom", "إلى أيّ جهة"),
-                book.partiesFor(type).map { Triple(it.id, it.name, book.groupColor(it.group)) }, party, add) { picked ->
+            val who = when (type) { INC, BOR, GOT -> L("From whom", "من أيّ جهة"); else -> L("To whom", "إلى أيّ جهة") }
+            tiles(partyBox, who, book.partiesFor(type).map { Tile(it.id, it.name, partyIcon(it), book.groupColor(it.group)) }, party, L("New", "جديدة"), { newParty() }) { picked ->
                 if (party == picked) party = 0L else {
                     party = picked
                     val g = book.party(picked)?.group ?: 0L
@@ -301,7 +352,21 @@ class AddActivity : Activity() {
             }
         }
         groupBox.removeAllViews()
-        if (type == EXP) chips(groupBox, L("Group", "التصنيف"), book.groups.filter { it.id != book.feeGroup }.map { Triple(it.id, it.label, it.color) }, group, null) { picked -> group = picked; draw() }
+        if (type == EXP) {
+            val g = book.group(group)
+            val r = row().apply { background = shape(pal.bg, dp(14).toFloat()); setPadding(dp(10), dp(8), dp(12), dp(8)); isClickable = true }
+            r.addView(iconChip(pal, R.drawable.ic_tag, g?.color ?: pal.soft, 34, 17), lp(dp(34), dp(34)))
+            val words = column()
+            words.addView(label(L("Group", "التصنيف"), 11.5f, pal.soft))
+            words.addView(label(g?.label ?: L("Other", "أخرى"), 14.5f, pal.ink, true), lp(WRAP, WRAP, t = dp(2)))
+            r.addView(words, lp(0, WRAP, 1f, l = dp(10)))
+            r.addView(icon(R.drawable.ic_chev, pal.soft, 18).apply { if (Lang.ar) scaleX = -1f }, lp(dp(18), dp(18)))
+            r.setOnClickListener {
+                val groups = book.groups.filter { it.id != book.feeGroup }
+                AlertDialog.Builder(this).setTitle(L("Group", "التصنيف")).setItems(groups.map { it.label }.toTypedArray()) { _, which -> group = groups[which].id; draw() }.show()
+            }
+            groupBox.addView(r, lp(MATCH, WRAP, t = dp(12)))
+        }
 
         kindBox.visibility = if (type == EXP) View.VISIBLE else View.GONE
         segments(kindBox, listOf(L("Personal", "شخصي"), L("For the company", "عن الشركة")), if (company) 1 else 0, { i -> if (i == 1) pal.company else pal.accent }) { i -> company = i == 1; draw() }
@@ -314,9 +379,22 @@ class AddActivity : Activity() {
             T.addDays(today, -1) -> L("Yesterday", "أمس")
             else -> T.date(ts) + " " + Calendar.getInstance().apply { timeInMillis = ts }.get(Calendar.YEAR)
         }
-        whenBox.addView(pill("📅  $day", pal.bg, pal.ink, 14f).apply { setOnClickListener { pickDate() } }, lp(WRAP, WRAP, r = dp(8)))
-        whenBox.addView(pill("🕒  " + T.time(ts), pal.bg, pal.ink, 14f).apply { setOnClickListener { pickTime() } }, lp(WRAP, WRAP))
+        whenBox.addView(chipBtn(R.drawable.ic_calendar, day, pal.ink) { pickDate() }, lp(WRAP, WRAP, r = dp(8)))
+        whenBox.addView(chipBtn(R.drawable.ic_clock, T.time(ts), pal.ink) { pickTime() }, lp(WRAP, WRAP))
+        dueBox.removeAllViews()
+        if (type == BOR || type == LEN) {
+            val text = if (due == 0L) L("Pay-back date (optional)", "تاريخ السداد (اختياري)") else L("To pay back by ", "السداد قبل ") + T.date(due) + " " + Calendar.getInstance().apply { timeInMillis = due }.get(Calendar.YEAR)
+            dueBox.addView(chipBtn(R.drawable.ic_handshake, text, if (due == 0L) pal.soft else pal.warn) { pickDue() }, lp(WRAP, WRAP, t = dp(8)))
+        }
         drawAtts()
+    }
+
+    private fun pickDue() {
+        val c = Calendar.getInstance().apply { if (due != 0L) timeInMillis = due }
+        DatePickerDialog(this, { _, y, m, dd -> due = Calendar.getInstance().apply { set(y, m, dd, 12, 0, 0) }.timeInMillis; draw() },
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).apply {
+            setButton(android.content.DialogInterface.BUTTON_NEUTRAL, L("None", "بلا تاريخ")) { _, _ -> due = 0L; draw() }
+        }.show()
     }
 
     // ---------- attachments: an invoice photo, a picture from the gallery, a voice note ----------
@@ -325,10 +403,15 @@ class AddActivity : Activity() {
         attBox.removeAllViews()
         attBox.addView(label(L("Attachments", "المرفقات"), 12.5f, pal.soft, true), lp(WRAP, WRAP, t = dp(14), b = dp(6)))
         val tools = row()
-        fun tool(text: String, click: () -> Unit) = tools.addView(pill(text, pal.accentSoft, pal.accent, 13.5f).apply { setPadding(dp(12), dp(9), dp(12), dp(9)); setOnClickListener { click() } }, lp(0, WRAP, 1f, r = dp(6)))
-        tool("📷 " + L("Camera", "الكاميرا")) { camera() }
-        tool("🖼 " + L("Picture", "صورة")) { pickImages() }
-        tool("🎙 " + L("Voice", "صوت")) { record() }
+        fun tool(iconRes: Int, text: String, click: () -> Unit) {
+            val c = column().apply { gravity = Gravity.CENTER_HORIZONTAL; background = shape(pal.bg, dp(14).toFloat()); setPadding(dp(4), dp(10), dp(4), dp(9)); isClickable = true; setOnClickListener { click() } }
+            c.addView(icon(iconRes, pal.accent, 20), lp(dp(20), dp(20)))
+            c.addView(label(text, 12f, pal.ink, true).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER; gravity = Gravity.CENTER }, lp(MATCH, WRAP, t = dp(5)))
+            tools.addView(c, lp(0, WRAP, 1f, r = if (tools.childCount < 2) dp(8) else 0))
+        }
+        tool(R.drawable.ic_camera, L("Camera", "الكاميرا")) { camera() }
+        tool(R.drawable.ic_image, L("Picture", "صورة")) { pickImages() }
+        tool(R.drawable.ic_mic, L("Voice", "صوت")) { record() }
         attBox.addView(tools, lp(MATCH, WRAP))
         var photos = 0; var voices = 0
         for (entry in atts) {
@@ -436,7 +519,12 @@ class AddActivity : Activity() {
         AlertDialog.Builder(this).setTitle(if (income) L("New source of income", "مصدر وارد جديد") else L("New party", "جهة جديدة")).setView(box)
             .setPositiveButton(if (income) L("Save", "حفظ") else L("Next", "التالي")) { _, _ ->
                 val name = input.text.toString().trim().take(40)
-                if (name.isNotEmpty() && income) {
+                if (name.isNotEmpty() && isDebt(type)) {
+                    // Someone I lend to or borrow from: a person, good for payments and income alike.
+                    party = db.saveParty(0L, name, book.groups.firstOrNull { it.key == "family" }?.id ?: book.otherGroup, 0)
+                    book = db.book()
+                    draw()
+                } else if (name.isNotEmpty() && income) {
                     // A source of income needs no spending group.
                     party = db.saveParty(0L, name, book.otherGroup, 2)
                     book = db.book()
@@ -486,18 +574,29 @@ class AddActivity : Activity() {
         if (a == null) { amount.error = L("Type the amount", "اكتب المبلغ"); amount.requestFocus(); return }
         if (book.acc(acc) == null) { warn(L("Choose the account", "اختر الحساب")); return }
         if (type == TRF && (toAcc == 0L || toAcc == acc || book.acc(toAcc) == null)) { warn(L("Choose the account that receives", "اختر الحساب المستلِم")); return }
-        val f = if (type == INC || fee.text.isBlank()) 0L else (parseAmount(fee.text.toString()) ?: 0L)
+        if (isDebt(type) && party == 0L) { warn(L("Choose the person", "اختر الشخص")); return }
+        val f = if (isIn(type) || fee.text.isBlank()) 0L else (parseAmount(fee.text.toString()) ?: 0L)
         val now = System.currentTimeMillis()
         val old = editing
         // Nothing leaves an account that does not hold it. What this same movement took before counts as still there.
-        if (type != INC) {
-            val back = if (old != null && old.type != INC && old.acc == acc) old.amount + old.fee else 0L
+        if (!isIn(type)) {
+            val back = if (old != null && !isIn(old.type) && old.acc == acc) old.amount + old.fee else 0L
             val had = book.balance(acc) + back
+            if (a + f > had && fromReceipt) {
+                // A receipt says it happened: the app's balance is what is wrong. Tell, and let it be recorded with the balance set right.
+                val a0 = book.acc(acc)
+                AlertDialog.Builder(this).setTitle(L("The balance here is lower", "الرصيد المسجَّل أقل"))
+                    .setMessage(book.accName(acc) + "\n" + (if (Session.visible(this)) L("In the app: ", "في التطبيق: ") + money(Math.max(0L, had)) + " $CUR\n" else "") + L("This movement: ", "هذه الحركة: ") + money(a + f) + " $CUR\n\n" +
+                        L("The receipt shows that it happened, so the balance in the app is behind. Record it and raise the balance to cover it? You can match the real balance afterwards in Settings.", "الوصل يثبت أنها تمّت، فالرصيد في التطبيق متأخّر. هل تُسجَّل ويُرفع الرصيد ليغطّيها؟ يمكنك مطابقة الرصيد الفعلي لاحقًا من الإعدادات."))
+                    .setPositiveButton(L("Record it", "تسجيل")) { _, _ -> if (a0 != null) { db.setOpening(a0.id, a0.opening + (a + f - had)); book = db.book(); save() } }
+                    .setNegativeButton(L("Cancel", "إلغاء"), null).show()
+                return
+            }
             if (a + f > had) {
                 val name = book.accName(acc)
                 AlertDialog.Builder(this).setTitle(L("Not enough on ", "الرصيد غير كافٍ في ") + name)
                     .setMessage((if (Session.visible(this)) L("Available: ", "المتوفر: ") + money(Math.max(0L, had)) + " $CUR\n" + L("Needed: ", "المطلوب: ") + money(a + f) + " $CUR\n\n" else "") +
-                        L("Record the income or the transfer that filled this account first, or set its opening balance in Settings.", "سجِّل أولًا الوارد أو التحويل الذي غذّى هذا الحساب، أو حدِّد رصيده الافتتاحي من الإعدادات."))
+                        L("Record the income or the transfer that filled this account first, or set its real balance in Settings › Accounts.", "سجِّل أولًا الوارد أو التحويل الذي غذّى هذا الحساب، أو اضبط رصيده الفعلي من الإعدادات ‹ الحسابات."))
                     .setPositiveButton(L("OK", "حسنًا"), null).show()
                 return
             }
@@ -508,7 +607,7 @@ class AddActivity : Activity() {
         var keep = old
         if (old != null && old.reimbursed && !isCompany) { db.unReimburse(old); keep = old.copy(reimbursed = false, reimbTs = 0L, reimbTx = 0L) }
         val t = Tx(old?.id ?: 0L, ts, old?.created ?: now, type, a, f, acc, if (type == TRF) toAcc else 0L, if (type == TRF) 0L else party, if (type == EXP) group else 0L, text,
-            isCompany, keep?.reimbursed ?: false, keep?.reimbTs ?: 0L, keep?.reimbTx ?: 0L, ref = ref)
+            isCompany, if (isDebt(type)) false else keep?.reimbursed ?: false, if (isDebt(type)) (if (type == BOR || type == LEN) due else 0L) else keep?.reimbTs ?: 0L, if (isDebt(type)) 0L else keep?.reimbTx ?: 0L, ref = ref)
         // The number on the receipt now belongs to the party that was chosen: next time it is found by itself.
         if (type != TRF && party != 0L && prePhone.isNotEmpty()) book.party(party)?.let { p -> if (!p.hasPhone(prePhone)) db.setPartyPhones(p.id, (p.phones + " " + prePhone).trim()) }
         val before = Summary(db.book(), now).month
@@ -529,7 +628,7 @@ class AddActivity : Activity() {
         Widget.refresh(this)
         // The receipt printed the balance that was left: if the app's own figure differs, offer to set it right.
         val mine = db.book().balance(acc)
-        if (old == null && preBalance >= 0 && type != INC && now - ts < 20 * 60_000L && mine != preBalance) {
+        if (old == null && preBalance >= 0 && !isIn(type) && now - ts < 20 * 60_000L && mine != preBalance) {
             val a0 = book.acc(acc)
             AlertDialog.Builder(this).setTitle(L("Balance of ", "رصيد ") + book.accName(acc))
                 .setMessage(L("The receipt says ", "بحسب الوصل: ") + money(preBalance) + " $CUR\n" + L("The app has ", "في التطبيق: ") + money(mine) + " $CUR\n\n" + L("Set the app to the receipt's balance?", "هل تريد ضبط التطبيق على رصيد الوصل؟"))

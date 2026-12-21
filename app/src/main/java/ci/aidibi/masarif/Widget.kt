@@ -59,7 +59,7 @@ class Widget : AppWidgetProvider() {
             rv.setTextViewText(R.id.w_owed, L("The company owes me ", "مستحقّ لي على الشركة ") + money(s.owed))
 
             // The latest payments. Income never shows here: the home screen is open to anyone who holds the phone.
-            val latest = book.txs.filter { it.type != INC }
+            val latest = book.txs.filter { !isIn(it.type) && !isDebt(it.type) }
             val rowIds = intArrayOf(R.id.w_r1, R.id.w_r2, R.id.w_r3)
             val nameIds = intArrayOf(R.id.w_r1n, R.id.w_r2n, R.id.w_r3n)
             val amountIds = intArrayOf(R.id.w_r1a, R.id.w_r2a, R.id.w_r3a)

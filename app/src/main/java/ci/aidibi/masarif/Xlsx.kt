@@ -40,7 +40,6 @@ object Xlsx {
         val yes = L("Yes", "نعم"); val no = L("Not yet", "ليس بعد")
         val personal = L("Personal", "شخصي"); val company = L("Company", "الشركة")
         val total = L("Total", "المجموع")
-        val typeName = listOf(L("Expense", "مصروف"), L("Income", "وارد"), L("Transfer", "تحويل"))
         val cur = "($CUR)"
 
         // 1. every movement
@@ -51,9 +50,9 @@ object Xlsx {
             s(L("Reimbursed", "تم الاسترداد"), H_ORANGE), s(L("Reimbursed on", "تاريخ الاسترداد"), H_ORANGE), s(L("Recorded at", "وقت التسجيل"), H_BLUE), s(L("Attachments (files in the Invoices folder)", "المرفقات (ملفات في مجلد الفواتير)"), H_BLUE))
         for (t in list) {
             val day = Math.floor(serial(t.ts))
-            s1.row(d(day, DATE), d(serial(t.ts) - day, TIME), s(typeName[t.type]), n(t.amount), if (t.fee > 0) n(t.fee) else s(""),
+            s1.row(d(day, DATE), d(serial(t.ts) - day, TIME), s(typeName(t.type)), n(t.amount), if (t.fee > 0) n(t.fee) else s(""),
                 s(book.accName(t.acc)), s(if (t.type == TRF) book.accName(t.toAcc) else ""), s(book.party(t.party)?.name ?: ""), s(t.note),
-                s(if (t.type == EXP) book.groupName(t.group) else ""), s(if (t.type == TRF) "" else if (t.company) company else personal),
+                s(if (t.type == EXP) book.groupName(t.group) else ""), s(if (t.type == TRF || isDebt(t.type)) "" else if (t.company) company else personal),
                 if (t.type == EXP && t.company) s(if (t.reimbursed) yes else no) else s(""),
                 if (t.reimbursed && t.reimbTs > 0) d(Math.floor(serial(t.reimbTs)), DATE) else s(""), s(T.iso(t.created) + " " + T.time(t.created)), s((attNames[t.id] ?: emptyList()).joinToString(", ")))
         }
@@ -93,7 +92,7 @@ object Xlsx {
         val s4 = Sheet(L("By party", "حسب الجهة"), listOf(26, 26, 18, 18, 18, 12))
         s4.row(s(L("Party", "الجهة"), H_BLUE), s(L("Group", "التصنيف"), H_GREEN), s(T.monthYear(nowYm), H_BLUE), s(L("Paid, all time", "المدفوع - كل الفترة"), H_BLUE),
             s(L("Received, all time", "الوارد - كل الفترة"), H_BLUE), s(L("Movements", "عدد الحركات"), H_BLUE))
-        val byParty = list.filter { it.party != 0L && it.type != TRF }.groupBy { it.party }.entries.sortedByDescending { e -> e.value.filter { it.type == EXP }.sumOf { it.amount } }
+        val byParty = list.filter { it.party != 0L && (it.type == EXP || it.type == INC) }.groupBy { it.party }.entries.sortedByDescending { e -> e.value.filter { it.type == EXP }.sumOf { it.amount } }
         for ((pid, ts) in byParty) {
             val p = book.party(pid) ?: continue
             s4.row(s(p.name), s(book.groupName(p.group)), n(ts.filter { it.type == EXP && T.ym(it.ts) == nowYm }.sumOf { it.amount }), n(ts.filter { it.type == EXP }.sumOf { it.amount }),
@@ -105,8 +104,8 @@ object Xlsx {
         s5.row(s(L("Account", "الحساب"), H_BLUE), s(L("Opening balance", "الرصيد الافتتاحي"), H_BLUE), s(L("In", "الداخل"), H_GREEN), s(L("Out", "الخارج"), H_ORANGE), s(L("Balance", "الرصيد"), H_BLUE))
         var tb = 0L
         for (a in book.accounts) {
-            val inn = list.filter { (it.type == INC && it.acc == a.id) || (it.type == TRF && it.toAcc == a.id) }.sumOf { it.amount }
-            val outt = list.filter { it.type != INC && it.acc == a.id }.sumOf { it.amount + it.fee }
+            val inn = list.filter { (isIn(it.type) && it.acc == a.id) || (it.type == TRF && it.toAcc == a.id) }.sumOf { it.amount }
+            val outt = list.filter { !isIn(it.type) && it.acc == a.id }.sumOf { it.amount + it.fee }
             val r = s5.rows.size + 1
             tb += a.opening + inn - outt
             s5.row(s(a.label), n(a.opening), n(inn), n(outt), f("B$r+C$r-D$r", a.opening + inn - outt, NUM))
@@ -126,7 +125,12 @@ object Xlsx {
             s6.row(s(L("Still to get back", "المتبقي للاسترداد"), TOT_TXT), f("SUMIF(E2:E$e,\"${esc(no)}\",B2:B$e)", comp.filter { !it.reimbursed }.sumOf { it.amount + it.fee }), blank(), blank(), blank(), blank())
         }
 
-        val sheets = listOf(s1, s2, s3, s4, s5, s6)
+        // 7. debts with people: what is still owed, each way
+        val s7 = Sheet(L("Debts", "الديون"), listOf(26, 18, 15, 18, 15))
+        s7.row(s(L("Person", "الشخص"), H_BLUE), s(L("I owe $cur", "عليّ $cur"), H_ORANGE), s(L("Due on", "تاريخ الاستحقاق"), H_ORANGE), s(L("Owes me $cur", "لي $cur"), H_GREEN), s(L("Due on", "تاريخ الاستحقاق"), H_GREEN))
+        for (x in book.debts) s7.row(s(book.party(x.party)?.name ?: "?"), n(x.iOwe), if (x.dueOwe > 0) d(Math.floor(serial(x.dueOwe)), DATE) else s(""), n(x.owesMe), if (x.dueOwed > 0) d(Math.floor(serial(x.dueOwed)), DATE) else s(""))
+
+        val sheets = listOf(s1, s2, s3, s4, s5, s6, s7)
         val head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
         ZipOutputStream(out).use { z ->
             fun put(name: String, body: String) { z.putNextEntry(ZipEntry(name)); z.write((head + body).toByteArray(Charsets.UTF_8)); z.closeEntry() }

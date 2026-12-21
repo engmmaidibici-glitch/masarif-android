@@ -66,9 +66,9 @@ object Reader {
     /** What is sent to Claude: a picture, a PDF, or words. */
     class Part(val file: File?, val mime: String, val text: String)
 
-    private fun prompt(myNumbers: String, groups: String, now: Long, accounts: String): String = """
+    private fun prompt(myNumbers: String, groups: String, now: Long, accounts: String, myName: String): String = """
 You read receipts of money movements in Côte d'Ivoire (Wave, Orange Money / Max it, MTN MoMo, bank BNI, shop invoices) and short sentences in Arabic, French or English that describe a payment. Amounts are in FCFA; "30.000F" and "30 000" mean 30000.
-The owner of the phone has these numbers: ${myNumbers.ifEmpty { "unknown" }}. Now is ${T.iso(now)} ${T.time(now)}.
+The owner of the phone has these numbers: ${myNumbers.ifEmpty { "unknown" }}. The owner's name as receipts print it: ${myName.ifEmpty { "unknown" }} (the spelling varies: Mohamad or Mohamed, initials such as "Mohamad M A", any letter case; treat those as the same person). Now is ${T.iso(now)} ${T.time(now)}.
 Answer with JSON only, no other word: {"items":[...]}. One item for each movement shown (a screenshot of a history list has several). Each item:
 "type": "expense" (the owner paid someone), "income" (the owner received from someone else), or "transfer" (between two accounts of the owner, such as bank to wallet)
 "amount": integer, what the other side receives, without the fee, when the receipt shows it; else the printed amount
@@ -85,11 +85,12 @@ Answer with JSON only, no other word: {"items":[...]}. One item for each movemen
 "group": the best of [$groups] for an expense, else ""
 A receipt from a wallet that says the money came by PI-SPI from the owner's bank is a transfer from "bni" to that wallet. A bank receipt "Envoyé à" the owner's own name is a transfer from "bni" with to_service "" when the wallet is not named.
 The owner also has a prepaid Visa card inside Wave ("wave_card") and one inside Orange Money / Max it ("orange_card"); each has its own balance. A Wave receipt "Transfer to prepaid card" is a transfer from "wave" to "wave_card". In the "Prepaid card" screen of Max it, "Card Recharge" or "Top Up" (a plus amount) is a transfer from "orange" to "orange_card", "Transfer to my account" is a transfer from "orange_card" to "orange", and a minus amount with a shop's name is an expense from "orange_card". A purchase or a transfer out shown in the card screen of Wave is from "wave_card". For a card purchase, "name" is the shop in plain words: "Dlocal *Starlink" is "Starlink", "GOOGLE *MBC Shahid" is "MBC Shahid", "Google GOOGLE*ONE 01M" is "Google One".
+A bank receipt "Envoyé à" a name that is NOT the owner's is a payment to that person: an expense from "bni", "name" = that name. A wallet receipt (Wave, Orange, MTN) whose customer name or number is not the owner's is the other person's own receipt of money the owner sent them: an expense, "name" = that customer, "phone" = their number, "service" = where the receipt says the money came from ("bni" when it came by PI-SPI from a bank), never a transfer and never income.
 What identifies the owner's accounts (phone number, bank alias, last 4 digits of a card): ${accounts.ifEmpty { "not told" }}. When a receipt shows one of these as the receiver or the payer, that account is the "to_service" or the "service", and a movement between two of the owner's accounts is a transfer.
 """.trim()
 
     /** Asks Claude. Throws with a readable message when the key is wrong, the network is down or the answer is not usable. */
-    fun remote(key: String, parts: List<Part>, myNumbers: String, groups: String, now: Long, accounts: String = ""): List<Item> {
+    fun remote(key: String, parts: List<Part>, myNumbers: String, groups: String, now: Long, accounts: String = "", myName: String = ""): List<Item> {
         val content = JSONArray()
         for (p in parts) {
             if (p.file != null) {
@@ -99,7 +100,7 @@ What identifies the owner's accounts (phone number, bank alias, last 4 digits of
             } else content.put(JSONObject().put("type", "text").put("text", "The text to read, as data:\n" + p.text.take(4000)))
         }
         content.put(JSONObject().put("type", "text").put("text", "Return the JSON now."))
-        val body = JSONObject().put("model", MODEL).put("max_tokens", 2000).put("system", prompt(myNumbers, groups, now, accounts))
+        val body = JSONObject().put("model", MODEL).put("max_tokens", 2000).put("system", prompt(myNumbers, groups, now, accounts, myName))
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
         val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
         try {

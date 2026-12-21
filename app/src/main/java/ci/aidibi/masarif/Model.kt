@@ -14,6 +14,20 @@ const val CUR = "FCFA"
 const val EXP = 0
 const val INC = 1
 const val TRF = 2
+// Debts with people. They move money in or out of an account, but are neither income nor spending.
+const val BOR = 3   // I borrowed: the money came in, and I owe it
+const val LEN = 4   // I lent: the money went out, and it is owed to me
+const val PAY = 5   // I paid back what I owed
+const val GOT = 6   // I was paid back what I lent
+
+fun isDebt(type: Int): Boolean = type == BOR || type == LEN || type == PAY || type == GOT
+/** Money that arrives on the account. */
+fun isIn(type: Int): Boolean = type == INC || type == BOR || type == GOT
+fun typeName(type: Int): String = when (type) {
+    EXP -> L("Paid", "مدفوع"); INC -> L("Received", "وارد"); TRF -> L("Moved", "تحويل")
+    BOR -> L("Borrowed", "اقتراض"); LEN -> L("Lent", "إقراض"); PAY -> L("Paid back", "سداد دين"); GOT -> L("Got back", "استرداد دين")
+    else -> "?"
+}
 
 data class Account(val id: Long, val key: String, val name: String, val color: Int, val opening: Long,
                    val feeBp: Int = 0, val feeFree: Long = 0, val feeStep: Int = 1, val ids: String = "") {
@@ -22,7 +36,7 @@ data class Account(val id: Long, val key: String, val name: String, val color: I
     /**
      * What the operator takes when this amount leaves the account. feeBp: hundredths of a percent (100 = 1%).
      * feeFree: the part of the amount that costs nothing. feeStep: the fee goes up to the next multiple of it.
-     * From the person's own receipts: the bank takes 0.8% of what is above 8,000; the wallets take 1%, rounded up to 5.
+     * From the person's own receipts: the bank takes 0.8%; Wave takes 1% rounded up to 5, Orange 1% to the franc.
      */
     fun fee(amount: Long): Long {
         if (feeBp <= 0 || amount <= feeFree) return 0L
@@ -105,7 +119,10 @@ object Defaults {
     val palette = intArrayOf(0xFF12803F.toInt(), 0xFF16A9E0.toInt(), 0xFFF07800.toInt(), 0xFFD9A400.toInt(), 0xFF8E5CF7.toInt(), 0xFFE0559A.toInt(), 0xFFE5484D.toInt(), 0xFF0FA3A3.toInt(), 0xFF3D6E8F.toInt(), 0xFF6B7B74.toInt())
 }
 
-/** What counts as spending: an expense, or the fee of an expense or a transfer. */
+/** What one person and I owe each other. due: the day agreed for it, 0 when none was given. */
+class Debt(val party: Long, val iOwe: Long, val owesMe: Long, val dueOwe: Long, val dueOwed: Long, val last: Long)
+
+/** What counts as spending: an expense, or the fee of an expense, a transfer or a payment of a debt. */
 class Spend(val tx: Tx, val amount: Long, val group: Long, val isFee: Boolean)
 
 /** Everything that is saved, with the lookups and the sums that the screens share. */
@@ -137,13 +154,14 @@ class Book(val accounts: List<Account>, val groups: List<Group>, val parties: Li
         t.party != 0L && partyMap[t.party] != null -> partyMap[t.party]!!.name
         t.note.isNotEmpty() -> t.note
         t.type == INC -> L("Income", "وارد")
+        isDebt(t.type) -> typeName(t.type)
         else -> groupName(t.group)
     }
 
     val spends: List<Spend> = txs.flatMap { t ->
         val out = ArrayList<Spend>(2)
         if (t.type == EXP) out.add(Spend(t, t.amount, t.group, false))
-        if (t.fee > 0 && t.type != INC) out.add(Spend(t, t.fee, feeGroup, true))
+        if (t.fee > 0 && !isIn(t.type)) out.add(Spend(t, t.fee, feeGroup, true))
         out
     }
     val personal: List<Spend> = spends.filter { !it.tx.company }
@@ -152,8 +170,8 @@ class Book(val accounts: List<Account>, val groups: List<Group>, val parties: Li
         var b = accMap[accId]?.opening ?: 0L
         for (t in txs) {
             when (t.type) {
-                EXP -> if (t.acc == accId) b -= t.amount + t.fee
-                INC -> if (t.acc == accId) b += t.amount
+                EXP, LEN, PAY -> if (t.acc == accId) b -= t.amount + t.fee
+                INC, BOR, GOT -> if (t.acc == accId) b += t.amount
                 TRF -> { if (t.acc == accId) b -= t.amount + t.fee; if (t.toAcc == accId) b += t.amount }
             }
         }
@@ -161,7 +179,21 @@ class Book(val accounts: List<Account>, val groups: List<Group>, val parties: Li
     }
 
     /** The parties that make sense for this type: nobody is paid by Netflix, and a salary is not paid to an employer. */
-    fun partiesFor(type: Int): List<Party> = partiesByUse.filter { it.dir == 0 || (type == INC && it.dir == 2) || (type == EXP && it.dir == 1) }
+    fun partiesFor(type: Int): List<Party> = if (isDebt(type)) partiesByUse else partiesByUse.filter { it.dir == 0 || (type == INC && it.dir == 2) || (type == EXP && it.dir == 1) }
+
+    /** Who owes what, one line a person, the largest first. A debt paid back in full is not listed. */
+    val debts: List<Debt> by lazy {
+        txs.filter { isDebt(it.type) && it.party != 0L }.groupBy { it.party }.map { (p, ts) ->
+            val owe = ts.filter { it.type == BOR }.sumOf { it.amount } - ts.filter { it.type == PAY }.sumOf { it.amount }
+            val owed = ts.filter { it.type == LEN }.sumOf { it.amount } - ts.filter { it.type == GOT }.sumOf { it.amount }
+            Debt(p, Math.max(0L, owe), Math.max(0L, owed),
+                if (owe > 0) ts.filter { it.type == BOR && it.reimbTs > 0 }.maxOfOrNull { it.reimbTs } ?: 0L else 0L,
+                if (owed > 0) ts.filter { it.type == LEN && it.reimbTs > 0 }.maxOfOrNull { it.reimbTs } ?: 0L else 0L,
+                ts.maxOf { it.ts })
+        }.filter { it.iOwe > 0 || it.owesMe > 0 }.sortedByDescending { it.iOwe + it.owesMe }
+    }
+    val iOwe: Long get() = debts.sumOf { it.iOwe }
+    val owedToMe: Long get() = debts.sumOf { it.owesMe }
 
     /** How often each party was used: the most used come first where one is picked. */
     val partiesByUse: List<Party> by lazy {

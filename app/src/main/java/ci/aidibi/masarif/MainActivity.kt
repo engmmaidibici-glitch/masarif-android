@@ -31,7 +31,6 @@ class MainActivity : Activity() {
     private lateinit var db: Db
     private lateinit var content: FrameLayout
     private lateinit var nav: LinearLayout
-    private lateinit var fab: TextView
     private lateinit var book: Book
     private var tab = 0
     private var now = 0L
@@ -60,6 +59,7 @@ class MainActivity : Activity() {
     private companion object { const val REQ_XLSX = 11; const val REQ_BACKUP = 12; const val REQ_RESTORE = 13; const val REQ_ZIP = 14; const val HIDDEN = "••••" }
 
     override fun onCreate(b: Bundle?) {
+        applyLook(false)
         super.onCreate(b)
         Prefs.load(this)
         pal = Pal(this)
@@ -211,13 +211,6 @@ class MainActivity : Activity() {
         val frame = FrameLayout(this)
         content = FrameLayout(this)
         frame.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
-        fab = label("+", 30f, pal.onAccent).apply {
-            gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-            background = shape(pal.accent, dp(20).toFloat()); elevation = dp(6).toFloat()
-            contentDescription = L("Add a movement", "إضافة حركة")
-            setOnClickListener { startActivity(Intent(this@MainActivity, AddActivity::class.java).putExtra("company", tab == 3)) }
-        }
-        frame.addView(fab, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { marginEnd = dp(18); bottomMargin = dp(18) })
         root.addView(frame, lp(MATCH, 0, 1f))
         nav = row().apply { setBackgroundColor(pal.card); setPadding(dp(2), dp(6), dp(2), dp(8)) }
         root.addView(nav, lp(MATCH, WRAP))
@@ -241,31 +234,36 @@ class MainActivity : Activity() {
 
     private fun renderNav() {
         nav.removeAllViews()
-        val items = listOf("🏠" to L("Home", "الرئيسية"), "🧾" to L("Movements", "الحركات"), "📊" to L("Stats", "الإحصاءات"), "🏢" to L("Company", "الشركة"), "⚙️" to L("Settings", "الإعدادات"))
-        items.forEachIndexed { i, (icon, name) ->
+        fun item(i: Int, iconRes: Int, name: String) {
             val on = i == tab
-            val item = column().apply { gravity = Gravity.CENTER_HORIZONTAL; isClickable = true; setOnClickListener { go(i) } }
-            item.addView(label(icon, 17f, pal.ink).apply {
-                gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
-                background = shape(if (on) pal.accentSoft else 0, dp(16).toFloat())
-            }, lp(dp(52), dp(32)))
-            item.addView(label(name, 11.5f, if (on) pal.accent else pal.soft, on).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER }, lp(WRAP, WRAP, t = dp(4)))
-            nav.addView(item, lp(0, WRAP, 1f))
+            val v = column().apply { gravity = Gravity.CENTER_HORIZONTAL; isClickable = true; setOnClickListener { go(i) }; setPadding(0, dp(6), 0, dp(2)) }
+            v.addView(icon(iconRes, if (on) pal.accent else pal.soft, 22), lp(dp(22), dp(22)))
+            v.addView(label(name, 11.5f, if (on) pal.accent else pal.soft, on).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER; gravity = Gravity.CENTER }, lp(MATCH, WRAP, t = dp(4)))
+            nav.addView(v, lp(0, WRAP, 1f))
         }
+        item(0, R.drawable.ic_home, L("Home", "الرئيسية"))
+        item(1, R.drawable.ic_list, L("List", "الحركات"))
+        val add = FrameLayout(this).apply {
+            background = shape(pal.accent, dp(28).toFloat()); isClickable = true; contentDescription = L("Add a movement", "إضافة حركة")
+            setOnClickListener { startActivity(Intent(this@MainActivity, AddActivity::class.java)) }
+            addView(icon(R.drawable.ic_plus, pal.onAccent, 24), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+        }
+        nav.addView(add, lp(dp(56), dp(56), l = dp(6), r = dp(6)))
+        item(3, R.drawable.ic_people, L("Debts", "الديون"))
+        item(2, R.drawable.ic_chart, L("Stats", "الإحصاءات"))
     }
 
     private fun render() {
         now = System.currentTimeMillis()
         content.removeAllViews()
         txBox = null
-        val col = column().apply { setPadding(dp(16), dp(18), dp(16), dp(96)) }
-        when (tab) { 0 -> home(col); 1 -> movements(col); 2 -> stats(col); 3 -> company(col); else -> settings(col) }
+        val col = column().apply { setPadding(dp(16), dp(18), dp(16), dp(28)) }
+        when (tab) { 0 -> home(col); 1 -> movements(col); 2 -> stats(col); 3 -> debts(col); else -> settings(col) }
         // On a wide screen (an unfolded Fold, a tablet, landscape) the column stays readable and centred.
         val wide = resources.displayMetrics.widthPixels > dp(680)
         content.addView(ScrollView(this).apply {
             addView(col, FrameLayout.LayoutParams(if (wide) dp(640) else MATCH, WRAP, Gravity.CENTER_HORIZONTAL))
         }, FrameLayout.LayoutParams(MATCH, MATCH))
-        fab.visibility = if (tab == 4) View.GONE else View.VISIBLE
         renderNav()
     }
 
@@ -280,15 +278,17 @@ class MainActivity : Activity() {
     /** One movement: a tile in its group's colour, what it was over where and when, the amount at the end. check: a tick box before it. */
     private fun txRow(t: Tx, check: Boolean? = null, metaText: String? = null, onClick: () -> Unit): LinearLayout {
         val name = book.title(t)
-        val tone = when (t.type) { INC -> pal.plus; TRF -> pal.company; else -> book.groupColorOf(t) }
+        val tone = when { t.type == INC -> pal.plus; t.type == TRF -> pal.company; isDebt(t.type) -> pal.warn; else -> book.groupColorOf(t) }
+        val markIcon = when { t.type == INC -> R.drawable.ic_down; t.type == TRF -> R.drawable.ic_swap; isDebt(t.type) -> R.drawable.ic_handshake; else -> 0 }
         val r = row().apply { setPadding(0, dp(9), 0, dp(9)); isClickable = true; setOnClickListener { onClick() } }
         if (check != null) r.addView(label(if (check) "✓" else "", 14f, pal.onAccent, true).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
             background = if (check) shape(pal.company, dp(8).toFloat()) else shape(0, dp(8).toFloat(), pal.soft, dp(2))
             contentDescription = if (check) L("Ticked", "محدَّد") else L("Not ticked", "غير محدَّد")
         }, lp(dp(26), dp(26), r = dp(12)))
-        val mark = when (t.type) { INC -> "+"; TRF -> "⇄"; else -> name.take(1).uppercase(Locale.ROOT) }
-        r.addView(label(mark, 17f, if (pal.night) pal.ink else tone, true).apply {
+        val mark = name.take(1).uppercase(Locale.ROOT)
+        if (markIcon != 0) r.addView(iconChip(pal, markIcon, tone, 42, 20), lp(dp(42), dp(42), r = dp(12)))
+        else r.addView(label(mark, 17f, if (pal.night) pal.ink else tone, true).apply {
             gravity = Gravity.CENTER; textAlignment = View.TEXT_ALIGNMENT_CENTER
             background = shape(alpha(tone, if (pal.night) 80 else 40), dp(14).toFloat())
         }, lp(dp(42), dp(42), r = dp(12)))
@@ -297,14 +297,15 @@ class MainActivity : Activity() {
         val metaBase = metaText ?: when (t.type) {
             EXP -> book.groupNameOf(t) + " · " + book.accNameOf(t)
             INC -> book.accNameOf(t)
+            BOR, LEN, PAY, GOT -> typeName(t.type) + " · " + book.accNameOf(t) + (if (t.reimbTs > 0 && (t.type == BOR || t.type == LEN)) " · " + L("due ", "يستحقّ ") + T.date(t.reimbTs) else "")
             else -> if (t.fee > 0) L("Fee ", "الرسوم ") + money(t.fee) else L("Between my accounts", "بين حساباتي")
         } + " · " + T.nice(t.ts, now) + (if (t.company) " · " + L("Company", "الشركة") else "") + (if (t.type != TRF && (t.party != 0L || t.xParty.isNotEmpty()) && t.note.isNotEmpty()) " · " + t.note else "")
         val clips = book.attCount[t.id] ?: 0
         val meta = if (clips > 0) "📎$clips · $metaBase" else metaBase
         mid.addView(label(meta, 12.5f, pal.soft), lp(WRAP, WRAP, t = dp(5)))
         r.addView(mid, lp(0, WRAP, 1f))
-        val amount = when (t.type) { INC -> "+ " + (if (t.owner != 0L) money(t.amount) else secret(t.amount)); TRF -> money(t.amount); else -> "− " + money(t.amount + t.fee) }
-        r.addView(label(amount, 15f, when { t.type == INC -> pal.plus; t.type == TRF -> pal.soft; t.company -> pal.company; else -> pal.ink }, true), lp(WRAP, WRAP, l = dp(10)))
+        val amount = when { t.type == INC -> "+ " + (if (t.owner != 0L) money(t.amount) else secret(t.amount)); t.type == TRF -> money(t.amount); isIn(t.type) -> "+ " + money(t.amount); else -> "− " + money(t.amount + t.fee) }
+        r.addView(label(amount, 15f, when { t.type == INC -> pal.plus; t.type == TRF -> pal.soft; isDebt(t.type) -> pal.warn; t.company -> pal.company; else -> pal.ink }, true), lp(WRAP, WRAP, l = dp(10)))
         return r
     }
 
@@ -344,10 +345,20 @@ class MainActivity : Activity() {
         val s = Summary(book, now)
         val budget = Prefs.budget(this)
 
+        fun round(iconRes: Int, desc: String, click: () -> Unit): FrameLayout = FrameLayout(this).apply {
+            background = shape(pal.card, dp(22).toFloat()); isClickable = true; contentDescription = desc; setOnClickListener { click() }
+            addView(icon(iconRes, pal.ink, 20), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        }
         val top = row()
-        top.addView(label("Masarif", 20f, pal.ink, true), lp(0, WRAP, 1f))
-        top.addView(label("by Aidibi", 13f, pal.soft))
-        col.addView(top, lp(MATCH, WRAP, l = dp(4), r = dp(4), b = dp(12)))
+        val names = column()
+        names.addView(label(T.date(now) + " · by Aidibi", 12.5f, pal.soft))
+        names.addView(label("Masarif", 22f, pal.ink, true), lp(WRAP, WRAP, t = dp(3)))
+        top.addView(names, lp(0, WRAP, 1f))
+        if (Prefs.lock(this)) top.addView(round(if (visible()) R.drawable.ic_unlock else R.drawable.ic_lock, if (visible()) L("Hide balances", "إخفاء الأرصدة") else L("Show balances", "إظهار الأرصدة")) {
+            if (visible()) { Session.open = false; render() } else unlock()
+        }, lp(dp(44), dp(44), r = dp(8)))
+        top.addView(round(R.drawable.ic_gear, L("Settings", "الإعدادات")) { go(4) }, lp(dp(44), dp(44)))
+        col.addView(top, lp(MATCH, WRAP, l = dp(4), r = dp(4), b = dp(14)))
 
         // the API key is about to stop working: say so before receipts stop being read
         val exp = Prefs.keyExpiry(this)
@@ -361,21 +372,57 @@ class MainActivity : Activity() {
             col.addView(warn, lp(MATCH, WRAP, b = dp(12)))
         }
 
-        val hero = card(pal, pal.hero).apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
-        hero.addView(label(L("My spending in ", "مصروفي في ") + T.monthName(s.ym), 14f, pal.onHeroSoft))
-        val line = row().apply { gravity = Gravity.BOTTOM }
-        line.addView(label(money(s.month), 40f, pal.onHero, true))
-        line.addView(label(CUR, 15f, pal.onHeroSoft), lp(WRAP, WRAP, l = dp(8), b = dp(6)))
-        hero.addView(line, lp(WRAP, WRAP, t = dp(8)))
+        // a debt of mine that is due: said three days ahead, and until it is paid back
+        val dueSoon = book.debts.filter { it.iOwe > 0 && it.dueOwe > 0 && T.dayStart(it.dueOwe) - T.dayStart(now) <= 3 * 86_400_000L }
+        for (d in dueSoon) {
+            val days = ((T.dayStart(d.dueOwe) - T.dayStart(now)) / 86_400_000L).toInt()
+            val who = book.party(d.party)?.name ?: "?"
+            val text = money(d.iOwe) + " $CUR " + L("to pay back to ", "للسداد إلى ") + who + " · " + (if (days < 0) L("late since ", "متأخّر منذ ") + T.date(d.dueOwe) else if (days == 0) L("today", "اليوم") else L("in $days days", "بعد $days يومًا"))
+            val c = card(pal, pal.accentSoft).apply { isClickable = true; setOnClickListener { go(3) } }
+            val r = row()
+            r.addView(icon(R.drawable.ic_handshake, pal.warn, 20), lp(dp(20), dp(20), r = dp(10)))
+            r.addView(label(text, 13.5f, pal.ink, true, 3), lp(0, WRAP, 1f))
+            c.addView(r)
+            col.addView(c, lp(MATCH, WRAP, b = dp(12)))
+        }
+
+        // the month at a glance: where the money went, and what is left of the budget
+        val m0h = T.monthStart(s.ym); val m1h = T.monthStart(s.ym + 1)
+        val byGroup = book.personal.filter { it.tx.ts in m0h until m1h }.groupBy { it.group }.map { (g, v) -> g to v.sumOf { it.amount } }.sortedByDescending { it.second }
+        val shownG = byGroup.take(3)
+        val restG = byGroup.drop(3).sumOf { it.second }
+        val hero = card(pal).apply { setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        val ring = row()
+        ring.addView(DonutView(this, pal).apply {
+            values = (shownG.map { it.second } + (if (restG > 0) listOf(restG) else emptyList())).toLongArray()
+            colors = (shownG.map { book.groupColor(it.first) } + (if (restG > 0) listOf(pal.soft) else emptyList())).toIntArray()
+            center = moneyShort(s.month); sub = CUR; centerSp = 19
+            contentDescription = L("Spent in ", "مصروف ") + T.monthName(s.ym) + ": " + money(s.month) + " " + CUR
+        }, lp(dp(118), dp(118)))
+        val legend = column()
+        legend.addView(label(L("Spent in ", "مصروفي في ") + T.monthName(s.ym), 12.5f, pal.soft))
+        fun leg(color: Int, name: String, value: Long) {
+            val r = row()
+            r.addView(View(this).apply { background = shape(color, dp(3).toFloat()) }, lp(dp(10), dp(10), r = dp(8)))
+            r.addView(label(name, 13f, pal.ink), lp(0, WRAP, 1f))
+            r.addView(label(money(value), 13f, pal.ink, true), lp(WRAP, WRAP, l = dp(6)))
+            legend.addView(r, lp(MATCH, WRAP, t = dp(8)))
+        }
+        if (byGroup.isEmpty()) legend.addView(label(L("Nothing spent yet this month.", "لا مصروف بعد هذا الشهر."), 13f, pal.ink, false, 2), lp(WRAP, WRAP, t = dp(8)))
+        for ((g, v) in shownG) leg(book.groupColor(g), book.groupName(g), v)
+        if (restG > 0) leg(pal.soft, L("Other groups", "تصنيفات أخرى"), restG)
+        ring.addView(legend, lp(0, WRAP, 1f, l = dp(16)))
+        hero.addView(ring)
         if (budget > 0) {
             val share = s.month.toFloat() / budget
-            val tone = (if (share >= 1f) 0xFFFF9B8F else if (share >= 0.8f) 0xFFFFC76B else 0xFFFFFFFF).toInt()
-            hero.addView(meter(share, tone, alpha(0xFFFFFFFF.toInt(), 56), 10), lp(MATCH, WRAP, t = dp(16)))
-            val text = if (s.month > budget) L("Over the budget by ", "تجاوز الميزانية بمقدار ") + money(s.month - budget)
-            else money(budget - s.month) + L(" left of ", " متبقٍّ من ") + money(budget) + " · " + Math.round(share * 100) + "%"
-            hero.addView(label(text, 13f, if (share >= 0.8f) tone else pal.onHeroSoft, share >= 0.8f), lp(WRAP, WRAP, t = dp(8)))
+            val tone = if (share >= 1f) pal.danger else if (share >= 0.8f) pal.warn else pal.accent
+            hero.addView(meter(share, tone, pal.track, 8), lp(MATCH, WRAP, t = dp(14)))
+            val bl = row()
+            bl.addView(label(L("Budget ", "الميزانية ") + money(budget), 12.5f, pal.soft), lp(0, WRAP, 1f))
+            bl.addView(label(if (s.month > budget) L("Over by ", "تجاوز بمقدار ") + money(s.month - budget) else money(budget - s.month) + L(" left", " متبقٍّ") + " · " + Math.round(share * 100) + "%", 12.5f, if (share >= 0.8f) tone else pal.ink, true))
+            hero.addView(bl, lp(MATCH, WRAP, t = dp(8)))
         } else {
-            hero.addView(label(L("Set a monthly budget ›", "حدِّد ميزانية شهرية ‹"), 13f, pal.onHeroSoft).apply { setOnClickListener { askBudget() } }, lp(WRAP, WRAP, t = dp(12)))
+            hero.addView(label(L("Set a monthly budget ›", "حدِّد ميزانية شهرية ‹"), 13f, pal.accent, true).apply { setOnClickListener { askBudget() } }, lp(WRAP, WRAP, t = dp(12)))
         }
         col.addView(hero, lp(MATCH, WRAP))
 
@@ -385,45 +432,30 @@ class MainActivity : Activity() {
         stats.addView(stat(L("Per day", "المعدل اليومي"), money(s.perDay)), lp(0, WRAP, 1f, l = dp(10)))
         col.addView(stats, lp(MATCH, WRAP, t = dp(12)))
 
-        // my accounts: balances stay hidden until the fingerprint opens them
-        val accounts = card(pal)
-        val head = row()
-        head.addView(section(L("My accounts", "حساباتي")), lp(0, WRAP, 1f))
-        if (Prefs.lock(this)) head.addView(pill(if (visible()) L("Hide", "إخفاء") else "🔒 " + L("Show", "إظهار"), pal.accentSoft, pal.accent, 13f).apply {
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            setOnClickListener { if (visible()) { Session.open = false; render() } else unlock() }
-        })
-        accounts.addView(head)
+        // my accounts: one tile each, balances hidden until the fingerprint opens them
+        val headA = row()
+        headA.addView(section(L("My accounts", "حساباتي")), lp(0, WRAP, 1f))
         var sum = 0L
+        val strip = row().apply { gravity = Gravity.TOP }
         for (a in book.accounts) {
             val bal = book.balance(a.id); sum += bal
-            val r = row().apply { setPadding(0, dp(10), 0, dp(2)); isClickable = true; setOnClickListener { clearFilter(); fAcc = a.id; fPeriod = 5; go(1) } }
-            r.addView(View(this).apply { background = shape(a.color, dp(6).toFloat()) }, lp(dp(12), dp(12), r = dp(10)))
-            r.addView(label(a.label, 15f, pal.ink, true), lp(0, WRAP, 1f))
-            r.addView(label(secret(bal), 15f, if (visible() && bal < 0) pal.danger else pal.ink, true))
-            accounts.addView(r)
+            val t = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL; background = shape(pal.card, dp(16).toFloat()); setPadding(dp(6), dp(10), dp(6), dp(10))
+                isClickable = true; setOnClickListener { clearFilter(); fAcc = a.id; fPeriod = 5; go(1) }
+            }
+            t.addView(iconChip(pal, accIcon(a), a.color, 36, 18), lp(dp(36), dp(36)))
+            t.addView(label(a.label, 12f, pal.ink, true).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER; gravity = Gravity.CENTER }, lp(MATCH, WRAP, t = dp(6)))
+            t.addView(label(if (visible()) moneyShort(Math.abs(bal)).let { if (bal < 0) "−$it" else it } else "••••", 12f, if (visible() && bal < 0) pal.danger else pal.soft, visible()).apply { textAlignment = View.TEXT_ALIGNMENT_CENTER; gravity = Gravity.CENTER }, lp(MATCH, WRAP, t = dp(4)))
+            strip.addView(t, lp(dp(78), WRAP, r = dp(8)))
         }
-        val tot = row().apply { setPadding(0, dp(12), 0, 0) }
-        tot.addView(label(L("Total", "المجموع"), 13f, pal.soft), lp(0, WRAP, 1f))
-        tot.addView(label(secret(sum) + " " + CUR, 15f, pal.accent, true))
-        accounts.addView(tot)
-        col.addView(accounts, lp(MATCH, WRAP, t = dp(12)))
-
-        if (book.txs.any { it.type == EXP && it.company }) {
-            val c = card(pal, pal.companySoft).apply { isClickable = true; setOnClickListener { go(3) } }
-            val ct = row()
-            ct.addView(label(L("The company owes me", "مستحقّ لي على الشركة"), 14f, pal.company, true), lp(0, WRAP, 1f))
-            ct.addView(label(L("›", "‹"), 20f, pal.company, true))
-            c.addView(ct)
-            c.addView(label(money(s.owed) + " " + CUR, 24f, pal.company, true), lp(WRAP, WRAP, t = dp(8)))
-            c.addView(label(if (s.owedList.isEmpty()) L("All paid back", "تم استرداد الكل") else s.owedList.size.toString() + L(" payments waiting", " دفعة بانتظار الاسترداد"), 13f, pal.soft), lp(WRAP, WRAP, t = dp(6)))
-            col.addView(c, lp(MATCH, WRAP, t = dp(12)))
-        }
+        headA.addView(label(if (visible()) L("Total ", "المجموع ") + money(sum) else L("hidden", "مخفية"), 12.5f, if (visible()) pal.accent else pal.soft, visible()))
+        col.addView(headA, lp(MATCH, WRAP, l = dp(4), r = dp(4), t = dp(18), b = dp(8)))
+        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, lp(MATCH, WRAP))
 
         for (m in book.members) {
             val m0 = T.monthStart(s.ym); val m1 = T.monthStart(s.ym + 1)
             val theirs = book.shared.filter { it.owner == m.id && it.ts in m0 until m1 }
-            val spent = theirs.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (it.type != INC) it.fee else 0L) }
+            val spent = theirs.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (!isIn(it.type)) it.fee else 0L) }
             val gave = if (m.party == 0L) 0L else book.txs.filter { it.type == EXP && it.party == m.party && it.ts in m0 until m1 }.sumOf { it.amount }
             val c = card(pal).apply { isClickable = true; setOnClickListener { viewMember = m.id; clearFilter(); go(1) } }
             val mt = row()
@@ -503,7 +535,7 @@ class MainActivity : Activity() {
                 (fAcc == 0L || t.acc == fAcc || t.toAcc == fAcc) &&
                 (fParty == 0L || t.party == fParty) &&
                 (fGroup == 0L || (t.type == EXP && t.group == fGroup) || (fGroup == book.feeGroup && t.fee > 0)) &&
-                (fKind == 0 || (fKind == 1 && !t.company && t.type != TRF) || (fKind == 2 && t.company)) &&
+                (fKind == 0 || (fKind == 1 && !t.company && t.type != TRF && !isDebt(t.type)) || (fKind == 2 && t.company)) &&
                 (q.isEmpty() || book.title(t).lowercase(Locale.ROOT).contains(q) || t.note.lowercase(Locale.ROOT).contains(q))
         }
     }
@@ -547,7 +579,7 @@ class MainActivity : Activity() {
         }
         val allWord = L("All", "الكل")
         chip(periodName(fPeriod, fYm, fFrom, fTo), fPeriod != 5) { choosePeriod { p, a, b -> fPeriod = p; fFrom = a; fTo = b; render() } }
-        val typeNames = listOf(L("Expenses", "المصروفات"), L("Income", "الوارد"), L("Transfers", "التحويلات"))
+        val typeNames = (EXP..GOT).map { typeName(it) }
         chip(if (fType < 0) L("Type", "النوع") else typeNames[fType], fType >= 0) { choose(L("Type", "النوع"), listOf(allWord) + typeNames) { fType = it - 1; render() } }
         chip(if (fParty == 0L) L("Party", "الجهة") else book.party(fParty)?.name ?: "?", fParty != 0L) {
             val ps = book.partiesByUse
@@ -580,14 +612,14 @@ class MainActivity : Activity() {
         chipsRow.addView(pill(periodName(fPeriod, fYm, fFrom, fTo) + "  ▾", pal.accent, pal.onAccent, 13.5f).apply {
             setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { choosePeriod { p, a, b -> fPeriod = p; fFrom = a; fTo = b; render() } }
         }, lp(WRAP, WRAP, r = dp(8)))
-        val typeNames = listOf(L("Expenses", "المصروفات"), L("Income", "الوارد"), L("Transfers", "التحويلات"))
+        val typeNames = (EXP..GOT).map { typeName(it) }
         chipsRow.addView(pill((if (fType < 0) L("Type", "النوع") else typeNames[fType]) + "  ▾", if (fType >= 0) pal.accent else pal.card, if (fType >= 0) pal.onAccent else pal.ink, 13.5f).apply {
             setPadding(dp(14), dp(9), dp(14), dp(9)); setOnClickListener { choose(L("Type", "النوع"), listOf(L("All", "الكل")) + typeNames) { fType = it - 1; render() } }
         }, lp(WRAP, WRAP))
         col.addView(chipsRow, lp(MATCH, WRAP, t = dp(10)))
         col.addView(label(L("As of the file of ", "بحسب ملف ") + T.full(m.updated), 12.5f, pal.soft), lp(WRAP, WRAP, l = dp(4), t = dp(8)))
 
-        val spent = list.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (it.type != INC) it.fee else 0L) }
+        val spent = list.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (!isIn(it.type)) it.fee else 0L) }
         val received = list.filter { it.type == INC }.sumOf { it.amount }
         val gave = if (m.party == 0L) 0L else book.txs.filter { it.type == EXP && it.party == m.party && it.ts in range }.sumOf { it.amount }
         val sum = row()
@@ -621,7 +653,7 @@ class MainActivity : Activity() {
         val box = txBox ?: return
         box.removeAllViews()
         val list = filtered()
-        val spent = list.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (it.type != INC) it.fee else 0L) }
+        val spent = list.sumOf { (if (it.type == EXP) it.amount else 0L) + (if (!isIn(it.type)) it.fee else 0L) }
         val received = list.filter { it.type == INC }.sumOf { it.amount }
         val sum = row()
         sum.addView(stat(L("Paid", "المدفوع"), money(spent)), lp(0, WRAP, 1f))
@@ -795,10 +827,68 @@ class MainActivity : Activity() {
 
     // ---------- company ----------
 
+    /** Debts with people, then the company's: everything that is owed, either way, on one page. */
+    private fun debts(col: LinearLayout) {
+        col.addView(title(L("Debts", "الديون")))
+        col.addView(label(L("What people and the company owe me, and what I owe.", "ما لي عند الناس والشركة، وما عليّ."), 13.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(6)))
+        val s = Summary(book, now)
+        fun tile(iconRes: Int, tone: Int, name: String, value: Long): LinearLayout = card(pal).apply {
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            val r = row()
+            r.addView(iconChip(pal, iconRes, tone, 36, 18), lp(dp(36), dp(36), r = dp(10)))
+            val c = column()
+            c.addView(label(name, 12.5f, pal.soft))
+            c.addView(label(money(value), 18f, tone, true), lp(WRAP, WRAP, t = dp(4)))
+            r.addView(c, lp(0, WRAP, 1f))
+            addView(r)
+        }
+        val two = row()
+        two.addView(tile(R.drawable.ic_down, pal.plus, L("Owed to me", "لي"), book.owedToMe + s.owed), lp(0, WRAP, 1f))
+        two.addView(tile(R.drawable.ic_up, pal.warn, L("I owe", "عليّ"), book.iOwe), lp(0, WRAP, 1f, l = dp(10)))
+        col.addView(two, lp(MATCH, WRAP, t = dp(14)))
+
+        val newRow = row()
+        fun start(text: String, type: Int) {
+            newRow.addView(pill(text, pal.accentSoft, pal.accent, 13.5f).apply {
+                setPadding(dp(10), dp(11), dp(10), dp(11)); setOnClickListener { startActivity(Intent(this@MainActivity, AddActivity::class.java).putExtra("type", type)) }
+            }, lp(0, WRAP, 1f, r = if (newRow.childCount == 0) dp(8) else 0))
+        }
+        start(L("+ I borrowed", "+ اقترضتُ"), BOR); start(L("+ I lent", "+ أقرضتُ"), LEN)
+        col.addView(newRow, lp(MATCH, WRAP, t = dp(12)))
+
+        fun list(titleText: String, items: List<Debt>, mine: Boolean) {
+            col.addView(section(titleText), lp(WRAP, WRAP, l = dp(4), t = dp(22), b = dp(8)))
+            if (items.isEmpty()) { col.addView(emptyCard(if (mine) L("You owe nothing.", "لا شيء عليك.") else L("Nobody owes you.", "لا شيء لك عند أحد.")), lp(MATCH, WRAP)); return }
+            val box = listCard()
+            for (d in items) {
+                val p = book.party(d.party); val amount = if (mine) d.iOwe else d.owesMe; val due = if (mine) d.dueOwe else d.dueOwed
+                val late = due > 0 && T.dayStart(due) < T.dayStart(now)
+                val r = row().apply { setPadding(0, dp(9), 0, dp(9)); isClickable = true }
+                r.addView(iconChip(pal, R.drawable.ic_person, if (mine) pal.warn else pal.plus, 42, 20), lp(dp(42), dp(42), r = dp(12)))
+                val mid = column()
+                mid.addView(label(p?.name ?: "?", 15f, pal.ink, true))
+                mid.addView(label(if (due > 0) (if (late) L("late since ", "متأخّر منذ ") else L("due ", "يستحقّ ")) + T.date(due) else L("no date set", "بلا تاريخ"), 12.5f, if (late) pal.danger else pal.soft, late), lp(WRAP, WRAP, t = dp(5)))
+                r.addView(mid, lp(0, WRAP, 1f))
+                r.addView(label(money(amount), 15f, if (mine) pal.warn else pal.plus, true), lp(WRAP, WRAP, l = dp(10)))
+                r.setOnClickListener {
+                    choose(p?.name ?: "?", listOf(if (mine) L("I paid back…", "سدّدتُ…") else L("Got back…", "استرددتُ…"), L("See the movements", "عرض الحركات"))) { which ->
+                        if (which == 0) startActivity(Intent(this, AddActivity::class.java).putExtra("type", if (mine) PAY else GOT).putExtra("party", d.party).putExtra("amount", amount))
+                        else { clearFilter(); fParty = d.party; fPeriod = 5; go(1) }
+                    }
+                }
+                box.addView(r)
+            }
+            col.addView(box, lp(MATCH, WRAP))
+        }
+        list(L("I owe", "عليّ"), book.debts.filter { it.iOwe > 0 }, true)
+        list(L("Owed to me by people", "لي عند الناس"), book.debts.filter { it.owesMe > 0 }, false)
+        company(col)
+    }
+
     private fun company(col: LinearLayout) {
         val s = Summary(book, now)
-        col.addView(title(L("Company money", "أموال الشركة")))
-        col.addView(label(L("What I paid for the company and get back later.", "ما دفعتُه عن الشركة وأستردّه لاحقًا."), 13.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(6)))
+        col.addView(label(L("The company", "الشركة"), 18f, pal.ink, true), lp(WRAP, WRAP, l = dp(4), t = dp(30)))
+        col.addView(label(L("What I paid for the company and get back later.", "ما دفعتُه عن الشركة وأستردّه لاحقًا."), 13.5f, pal.soft, false, 2), lp(WRAP, WRAP, l = dp(4), t = dp(6)))
 
         val hero = card(pal, pal.companySoft).apply { setPadding(dp(20), dp(18), dp(20), dp(18)) }
         hero.addView(label(L("Still to get back", "المتبقي للاسترداد"), 14f, pal.company, true))
@@ -900,6 +990,10 @@ class MainActivity : Activity() {
             }, lp(dp(44), dp(44), r = dp(10)))
         }
         look.addView(dots, lp(WRAP, WRAP, t = dp(12)))
+        val darkNames = listOf(L("As the phone", "حسب الهاتف"), L("Light", "فاتح"), L("Dark", "داكن"))
+        manageRow(look, pal.track, L("Light or dark", "فاتح أو داكن"), darkNames[Prefs.dark(this)]) {
+            choose(L("Light or dark", "فاتح أو داكن"), darkNames) { which -> Prefs.setDark(this, which); recreate() }
+        }
         col.addView(look, lp(MATCH, WRAP, t = dp(12)))
 
         val budget = Prefs.budget(this)
@@ -938,6 +1032,9 @@ class MainActivity : Activity() {
                 }.show()
             }
         }
+        manageRow(read, pal.track, L("My name on receipts", "اسمي في الوصولات"), Prefs.myName(this).ifEmpty { "—" }) {
+            askText(L("My name on receipts", "اسمي في الوصولات"), L("As the bank and the wallets print it", "كما يطبعه البنك والمحافظ"), Prefs.myName(this), false) { v -> Prefs.setMyName(this, v.trim().replace(Regex("\\s+"), " ").take(60)); render() }
+        }
         manageRow(read, pal.track, L("My own numbers", "أرقامي أنا"), Prefs.myNumbers(this).ifEmpty { "—" }) {
             askText(L("My own numbers", "أرقامي أنا"), L("So a receipt knows which side is you", "ليُعرف في الوصل أيّ طرف هو أنت"), Prefs.myNumbers(this), false) { v ->
                 Prefs.setMyNumbers(this, v.split(Regex("[\\s,;]+")).map { Reader.digits(it) }.filter { it.length >= 8 }.distinct().joinToString(" ")); render()
@@ -950,7 +1047,7 @@ class MainActivity : Activity() {
         val accounts = card(pal)
         accounts.addView(section(L("Accounts", "الحسابات")))
         accounts.addView(label(L("Tap one to rename it or set the balance it started with.", "اضغط على حساب لتغيير اسمه أو تحديد رصيده الافتتاحي."), 12.5f, pal.soft, false, 2), lp(WRAP, WRAP, t = dp(4)))
-        for (a in book.accounts) manageRow(accounts, a.color, a.label, L("opening ", "افتتاحي ") + secret(a.opening)) { unlock { editAccount(a) } }
+        for (a in book.accounts) manageRow(accounts, a.color, a.label, secret(book.balance(a.id))) { unlock { editAccount(a) } }
         addButton(accounts, L("Account", "حساب")) {
             askText(L("New account", "حساب جديد"), L("Name", "الاسم"), "", false) { name ->
                 if (name.isNotEmpty()) { db.saveAccount(0L, name.take(30), Defaults.palette[book.accounts.size % Defaults.palette.size], 0L); reload() }
@@ -1040,20 +1137,17 @@ class MainActivity : Activity() {
 
     private fun editAccount(a: Account) {
         val pct = if (a.feeBp > 0) (a.feeBp / 100.0).toString().removeSuffix(".0") + "%" + (if (a.feeFree > 0) L(" above ", " فوق ") + money(a.feeFree) else "") else L("none", "لا شيء")
-        choose(a.label, listOf(L("Rename", "تغيير الاسم"), L("Opening balance: ", "الرصيد الافتتاحي: ") + money(a.opening), L("Fee when money leaves it: ", "رسوم الخروج منه: ") + pct,
-            L("Match the real balance", "مطابقة الرصيد الفعلي"), L("Its numbers on receipts: ", "أرقامه في الوصولات: ") + a.ids.ifEmpty { "—" }, L("Delete", "حذف"))) { which ->
+        choose(a.label, listOf(L("Rename", "تغيير الاسم"), L("Real balance now: ", "الرصيد الفعلي الآن: ") + secret(book.balance(a.id)), L("Fee when money leaves it: ", "رسوم الخروج منه: ") + pct,
+            L("Its numbers on receipts: ", "أرقامه في الوصولات: ") + a.ids.ifEmpty { "—" }, L("Delete", "حذف"))) { which ->
             when (which) {
                 0 -> askText(L("Rename the account", "تغيير اسم الحساب"), L("Name", "الاسم"), a.label, false) { name -> if (name.isNotEmpty()) { db.saveAccount(a.id, name.take(30), a.color, a.opening); reload() } }
-                1 -> askText(L("Opening balance of ", "الرصيد الافتتاحي لـ ") + a.label, L("What was on it before the first movement here", "المبلغ الموجود فيه قبل أول حركة مسجَّلة هنا"), if (a.opening > 0) a.opening.toString() else "", true) { v ->
-                    db.setOpening(a.id, if (v.isEmpty()) 0L else (parseAmount(v) ?: 0L)); reload()
-                }
                 2 -> askText(L("Fee of ", "رسوم ") + a.label, L("Percent, like 1 or 0.8. 0 for none.", "نسبة مئوية مثل 1 أو 0.8، و0 لإلغائها."), if (a.feeBp > 0) (a.feeBp / 100.0).toString().removeSuffix(".0") else "", false) { v ->
                     val bp = Math.round((v.replace(',', '.').replace("%", "").trim().toDoubleOrNull() ?: 0.0) * 100).toInt().coerceIn(0, 2000)
                     askText(L("Part of the amount with no fee", "الجزء المُعفى من الرسوم"), L("0 if the fee is on the whole amount", "0 إذا كانت الرسوم على كامل المبلغ"), if (a.feeFree > 0) a.feeFree.toString() else "", true) { free ->
                         db.setAccountFee(a.id, bp, if (free.isEmpty()) 0L else (parseAmount(free) ?: 0L), a.feeStep); reload()
                     }
                 }
-                3 -> askText(L("Real balance of ", "الرصيد الفعلي لـ ") + a.label, L("What the account shows right now", "ما يظهر في الحساب الآن"), "", true) { v ->
+                1 -> askText(L("Real balance of ", "الرصيد الفعلي لـ ") + a.label, L("What the account shows right now", "ما يظهر في الحساب الآن"), "", true) { v ->
                     val real = if (v.isEmpty()) null else if (v.trim() == "0") 0L else parseAmount(v)
                     if (real != null) {
                         val diff = real - book.balance(a.id)
@@ -1062,7 +1156,7 @@ class MainActivity : Activity() {
                         reload()
                     }
                 }
-                4 -> askText(L("Numbers of ", "أرقام ") + a.label, if (a.isCard) L("The last 4 digits of the card, never the whole number", "آخر 4 أرقام من البطاقة، لا الرقم كاملًا") else L("Its phone number, its alias at the bank. A space between.", "رقم الهاتف والـ alias لدى البنك، بينها مسافة"), a.ids, false) { v ->
+                3 -> askText(L("Numbers of ", "أرقام ") + a.label, if (a.isCard) L("The last 4 digits of the card, never the whole number", "آخر 4 أرقام من البطاقة، لا الرقم كاملًا") else L("Its phone number, its alias at the bank. A space between.", "رقم الهاتف والـ alias لدى البنك، بينها مسافة"), a.ids, false) { v ->
                     // A card keeps 4 digits only, whatever is typed.
                     val parts = v.split(Regex("[\\s,;]+")).map { it.trim() }.filter { it.isNotEmpty() }.map { p -> val d = p.filter { it.isDigit() }; if (a.isCard || (d.length == 16 && d.length == p.length && d.startsWith("4"))) d.takeLast(4) else if (d.length == p.length && d.length <= 13) Reader.digits(p) else p.take(40) }.filter { it.length >= 4 }.distinct().take(6)
                     db.setAccountIds(a.id, parts.joinToString(" ")); reload()

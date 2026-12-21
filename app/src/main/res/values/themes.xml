@@ -16,4 +16,35 @@
         <item name="android:windowMinWidthMinor">94%</item>
         <item name="android:textColorPrimary">@color/ink</item>
     </style>
+    <!-- Light or dark chosen in the app's own settings, whatever the phone is set to. Set in code before the screen is built. -->
+    <style name="AppLight" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:colorAccent">#0B7A4B</item>
+        <item name="android:windowBackground">#F2F6F3</item>
+        <item name="android:statusBarColor">#F2F6F3</item>
+        <item name="android:navigationBarColor">#F2F6F3</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:textColorPrimary">#10231B</item>
+    </style>
+    <style name="AppDark" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:colorAccent">#52CE8B</item>
+        <item name="android:windowBackground">#0D1411</item>
+        <item name="android:statusBarColor">#0D1411</item>
+        <item name="android:navigationBarColor">#0D1411</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColorPrimary">#E8F2EC</item>
+    </style>
+    <style name="AddLight" parent="android:Theme.DeviceDefault.Light.Dialog.NoActionBar">
+        <item name="android:colorAccent">#0B7A4B</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMajor">90%</item>
+        <item name="android:windowMinWidthMinor">94%</item>
+        <item name="android:textColorPrimary">#10231B</item>
+    </style>
+    <style name="AddDark" parent="android:Theme.DeviceDefault.Dialog.NoActionBar">
+        <item name="android:colorAccent">#52CE8B</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMajor">90%</item>
+        <item name="android:windowMinWidthMinor">94%</item>
+        <item name="android:textColorPrimary">#E8F2EC</item>
+    </style>
 </resources>

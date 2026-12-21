@@ -1,9 +1,12 @@
 package ci.aidibi.masarif
 
+import android.app.Activity
 import android.content.Context
+import android.graphics.drawable.InsetDrawable
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -12,6 +15,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -30,7 +35,8 @@ object Themes {
 
 /** The colours of the app, for day and night. Green = personal spending, blue = company money. */
 class Pal(ctx: Context) {
-    val night: Boolean = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    /** Dark follows the phone unless the person chose light or dark in Settings. */
+    val night: Boolean = when (Prefs.dark(ctx)) { 1 -> false; 2 -> true; else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES }
     private fun c(day: Long, dark: Long): Int = (if (night) dark else day).toInt()
     val bg = c(0xFFF2F6F3, 0xFF0D1411)
     val card = c(0xFFFFFFFF, 0xFF17211C)
@@ -60,6 +66,47 @@ fun shape(color: Int, radius: Float, strokeColor: Int = 0, strokeW: Int = 0): Gr
 }
 
 fun alpha(color: Int, a: Int): Int = (color and 0x00FFFFFF) or (a shl 24)
+
+/** A colour between two: t = 0 gives a, t = 1 gives b. */
+fun mix(a: Int, b: Int, t: Float): Int {
+    fun ch(shift: Int): Int = (((a shr shift) and 0xFF) * (1 - t) + ((b shr shift) and 0xFF) * t).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+}
+
+/** Call before super.onCreate: when the person chose light or dark in Settings, dialogs and pickers follow it too, not the phone. */
+fun Activity.applyLook(sheet: Boolean) {
+    when (Prefs.dark(this)) {
+        1 -> setTheme(if (sheet) R.style.AddLight else R.style.AppLight)
+        2 -> setTheme(if (sheet) R.style.AddDark else R.style.AppDark)
+    }
+}
+
+/** The rounded card behind a sheet (the add screen, the share screen), in the app's own light or dark. */
+fun Activity.sheetBackground(pal: Pal) { window.setBackgroundDrawable(InsetDrawable(shape(pal.card, dp(28).toFloat()), dp(12), 0, dp(12), 0)) }
+
+/** A line icon from res/drawable, in one colour. */
+fun Context.icon(res: Int, color: Int, size: Int = 20): ImageView = ImageView(this).apply {
+    setImageResource(res); setColorFilter(color, PorterDuff.Mode.SRC_IN)
+    layoutParams = ViewGroup.LayoutParams(dp(size), dp(size))
+}
+
+/** An icon on a soft rounded square of its own colour: what stands for an account, a party or an action. */
+fun Context.iconChip(pal: Pal, res: Int, color: Int, box: Int = 36, glyph: Int = 18): FrameLayout = FrameLayout(this).apply {
+    background = shape(mix(color, pal.card, if (pal.night) 0.78f else 0.84f), dp(box / 3).toFloat())
+    addView(icon(res, mix(color, pal.ink, if (pal.night) 0.35f else 0.25f), glyph), FrameLayout.LayoutParams(dp(glyph), dp(glyph), Gravity.CENTER))
+    layoutParams = ViewGroup.LayoutParams(dp(box), dp(box))
+}
+
+/** The icon of an account: a bank, a card, cash, or a wallet. */
+fun accIcon(a: Account): Int {
+    val n = a.name.lowercase()
+    return when {
+        a.key == "cash" -> R.drawable.ic_cash
+        a.isCard -> R.drawable.ic_card
+        n.contains("bni") || n.contains("bank") || n.contains("banque") || n.contains("بنك") -> R.drawable.ic_bank
+        else -> R.drawable.ic_wallet
+    }
+}
 
 fun Context.label(text: CharSequence, sp: Float, color: Int, bold: Boolean = false, lines: Int = 1): TextView = TextView(this).apply {
     this.text = text
@@ -198,19 +245,21 @@ class DonutView(ctx: Context, private val pal: Pal) : View(ctx) {
     var colors: IntArray = IntArray(0)
     var center: String = ""
     var sub: String = ""
+    var centerSp: Int = 20
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
 
     override fun onDraw(c: Canvas) {
         val total = values.sum()
-        if (total <= 0L || width == 0) return
+        if (width == 0) return
         val size = Math.min(width, height).toFloat()
         val stroke = size * 0.15f
         val cx = width / 2f; val cy = height / 2f
         r.set(cx - size / 2 + stroke / 2, cy - size / 2 + stroke / 2, cx + size / 2 - stroke / 2, cy + size / 2 - stroke / 2)
         p.style = Paint.Style.STROKE; p.strokeWidth = stroke; p.strokeCap = Paint.Cap.BUTT
         var start = -90f
-        for (i in values.indices) {
+        if (total <= 0L) { p.color = pal.track; c.drawArc(r, 0f, 360f, false, p) }   // nothing spent yet: the empty ring
+        else for (i in values.indices) {
             val sweep = values[i].toFloat() / total * 360f
             p.color = colors.getOrElse(i) { pal.soft }
             val gap = if (sweep > 4f && values.size > 1) 1.5f else 0f
@@ -218,7 +267,7 @@ class DonutView(ctx: Context, private val pal: Pal) : View(ctx) {
             start += sweep
         }
         p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER
-        p.color = pal.ink; p.textSize = context.dp(20).toFloat(); p.isFakeBoldText = true
+        p.color = pal.ink; p.textSize = context.dp(centerSp).toFloat(); p.isFakeBoldText = true
         c.drawText(center, cx, cy + context.dp(2), p)
         p.color = pal.soft; p.textSize = context.dp(12).toFloat(); p.isFakeBoldText = false
         c.drawText(sub, cx, cy + context.dp(22), p)

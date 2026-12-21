@@ -27,6 +27,12 @@ object Prefs {
     /** When on, balances and income stay hidden until the fingerprint (or the phone's lock) opens them. */
     fun lock(ctx: Context): Boolean = sp(ctx).getBoolean("lock", true)
     fun setLock(ctx: Context, v: Boolean) { sp(ctx).edit().putBoolean("lock", v).apply() }
+    /** 0: dark follows the phone, 1: always light, 2: always dark. */
+    fun dark(ctx: Context): Int = sp(ctx).getInt("dark", 0).coerceIn(0, 2)
+    fun setDark(ctx: Context, v: Int) { sp(ctx).edit().putInt("dark", v).apply() }
+    /** The person's name as receipts print it, so a transfer "sent to" that name is seen as one between their own accounts. */
+    fun myName(ctx: Context): String = sp(ctx).getString("my_name", "") ?: ""
+    fun setMyName(ctx: Context, v: String) { sp(ctx).edit().putString("my_name", v).apply() }
     fun lastAcc(ctx: Context): Long = sp(ctx).getLong("last_acc", 0L)
     fun setLastAcc(ctx: Context, v: Long) { sp(ctx).edit().putLong("last_acc", v).apply() }
     /** The person's own Claude API key, for reading receipts. It stays in the app's private storage on this phone. */
@@ -52,7 +58,7 @@ object Session {
     fun visible(ctx: Context): Boolean = !Prefs.lock(ctx) || open
 }
 
-class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 7) {
+class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 8) {
 
     companion object {
         @Volatile private var inst: Db? = null
@@ -75,9 +81,9 @@ class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "
         fees(db)
     }
 
-    /** The fees the person's receipts show: the bank 0.8% above 8,000; Wave 1% rounded up to 5; Orange 1% to the franc (MTN taken as Orange until a receipt says otherwise). Each can be changed in Settings. */
+    /** The fees the person's receipts show: the bank 0.8% of the amount; Wave 1% rounded up to 5; Orange 1% to the franc (MTN taken as Orange until a receipt says otherwise). Each can be changed in Settings. */
     private fun fees(db: SQLiteDatabase) {
-        db.execSQL("UPDATE acc SET fee_bp = 80, fee_free = 8000, fee_step = 1 WHERE name LIKE 'BNI%'")
+        db.execSQL("UPDATE acc SET fee_bp = 80, fee_free = 0, fee_step = 1 WHERE name LIKE 'BNI%'")   // 50,000 costs 400
         db.execSQL("UPDATE acc SET fee_bp = 100, fee_free = 0, fee_step = 5 WHERE name LIKE 'Wave%'")       // 4,800 costs 50, not 48
         db.execSQL("UPDATE acc SET fee_bp = 100, fee_free = 0, fee_step = 1 WHERE name LIKE 'Orange%' OR name LIKE 'MTN%'")   // 4,800 costs 48
     }
@@ -135,6 +141,8 @@ class Db private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "
             db.execSQL("ALTER TABLE tx ADD COLUMN ref TEXT NOT NULL DEFAULT ''")
         }
         if (oldVersion < 6) fees(db)
+        // Version 8: the bank takes its 0.8% on the whole amount. Only the rule this app set itself is changed, not one the person typed.
+        if (oldVersion in 5..7) db.execSQL("UPDATE acc SET fee_free = 0 WHERE name LIKE 'BNI%' AND fee_bp = 80 AND fee_free = 8000")
         if (oldVersion < 7) { db.execSQL("ALTER TABLE acc ADD COLUMN ids TEXT NOT NULL DEFAULT ''"); cards(db) }
         if (oldVersion < 3) {
             // Version 3: a party is someone I pay, a source of income, or both. The ones that came with the app are payees.

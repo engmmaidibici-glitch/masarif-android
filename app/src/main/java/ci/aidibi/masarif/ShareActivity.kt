@@ -21,9 +21,11 @@ class ShareActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onCreate(b: Bundle?) {
+        applyLook(true)
         super.onCreate(b)
         Prefs.load(this)
         val pal = Pal(this)
+        sheetBackground(pal)
         db = Db.get(this)
         val col = column(dp(24)).apply { gravity = Gravity.CENTER_HORIZONTAL; layoutDirection = if (Lang.ar) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR }
         col.addView(label("Masarif", 18f, pal.ink, true))
@@ -65,7 +67,7 @@ class ShareActivity : Activity() {
                 if (text.isNotEmpty()) items = Reader.local(text, now)                    // the SMS of Orange: read on the phone
                 if (items.isEmpty() && key.isNotEmpty()) {
                     if (text.isNotEmpty()) parts.add(Reader.Part(null, "", text))
-                    items = Reader.remote(key, parts, numbers, groups, now, accIds)
+                    items = Reader.remote(key, parts, numbers, groups, now, accIds, Prefs.myName(this))
                 }
             } catch (e: Exception) { error = e.message ?: e.javaClass.simpleName }
             runOnUiThread { if (!isFinishing && !isDestroyed) done(items, error, text, key.isEmpty()) }
@@ -113,8 +115,8 @@ class ShareActivity : Activity() {
                         handed = true
                         for (f in files) db.addAtt(t.id, f.substringBefore('|').toInt(), f.substringAfter('|'))
                         // The receipt knows better: its number, its fee, and the amount without the fee.
-                        val fee = if (t.type == INC) 0L else if (one.fee > 0) one.fee else t.fee
-                        db.updateTx(t.copy(ref = one.ref, fee = fee, amount = if (t.type != INC && one.fee > 0 && t.amount == one.amount + one.fee) one.amount else t.amount))
+                        val fee = if (isIn(t.type)) 0L else if (one.fee > 0) one.fee else t.fee
+                        db.updateTx(t.copy(ref = one.ref, fee = fee, amount = if (!isIn(t.type) && one.fee > 0 && t.amount == one.amount + one.fee) one.amount else t.amount))
                         say(L("Receipt attached", "تم إرفاق الوصل"))
                         Widget.refresh(this); finish()
                     }
@@ -130,7 +132,7 @@ class ShareActivity : Activity() {
                 .setPositiveButton(if (files.isEmpty()) L("OK", "حسنًا") else L("Attach this receipt to it", "إرفاق هذا الوصل بها")) { _, _ ->
                     handed = true
                     for (f in files) db.addAtt(old.id, f.substringBefore('|').toInt(), f.substringAfter('|'))
-                    if (old.fee == 0L && one.fee > 0 && old.type != INC) db.updateTx(old.copy(fee = one.fee))
+                    if (old.fee == 0L && one.fee > 0 && !isIn(old.type)) db.updateTx(old.copy(fee = one.fee))
                     Widget.refresh(this); finish()
                 }
                 .setNegativeButton(L("Cancel", "إلغاء")) { _, _ -> finish() }
